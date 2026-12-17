@@ -168,13 +168,20 @@ impl Renderer {
                 bind_group_layouts: &[Some(&self.layout)],
                 immediate_size: 0,
             });
-        let build = |vs: &str, fs: &str, depth| pipeline(pass, &layout, &module, [vs, fs], depth);
+        let build = |vs: &str, fs: &str, cull, depth| {
+            pipeline(pass, &layout, &module, [vs, fs], cull, depth)
+        };
 
         self.pipelines = Some(Pipelines {
             format: pass.format(),
             samples,
-            sky: build("vs_sky", "fs_sky", pass.depth_stencil()),
-            building: build("vs_building", "fs_building", depth_test(pass)),
+            sky: build("vs_sky", "fs_sky", None, pass.depth_stencil()),
+            building: build(
+                "vs_building",
+                "fs_building",
+                Some(wgpu::Face::Back),
+                depth_test(pass),
+            ),
         });
     }
 }
@@ -194,13 +201,15 @@ fn depth_test(pass: &CustomPass<'_>) -> Option<wgpu::DepthStencilState> {
 }
 
 /// One render pipeline of `module` matching the pass's target, with the vertex and fragment
-/// entry points `[vs, fs]`: no blending, no culling (the building shader discards back faces
-/// itself), and the given depth state.
+/// entry points `[vs, fs]`: no blending, counter-clockwise front faces, culling `cull`, and
+/// the given depth state. Culling in hardware rather than discarding in the shader keeps
+/// early depth rejection on, so hidden facades cost nothing.
 fn pipeline(
     pass: &CustomPass<'_>,
     layout: &wgpu::PipelineLayout,
     module: &wgpu::ShaderModule,
     [vs, fs]: [&str; 2],
+    cull: Option<wgpu::Face>,
     depth_stencil: Option<wgpu::DepthStencilState>,
 ) -> wgpu::RenderPipeline {
     pass.device
@@ -219,7 +228,10 @@ fn pipeline(
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 targets: &[Some(pass.format().into())],
             }),
-            primitive: wgpu::PrimitiveState::default(),
+            primitive: wgpu::PrimitiveState {
+                cull_mode: cull,
+                ..wgpu::PrimitiveState::default()
+            },
             depth_stencil,
             multisample: pass.multisample(),
             multiview_mask: None,

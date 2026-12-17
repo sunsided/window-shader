@@ -789,6 +789,122 @@ fn shade_plant(p: vec3<f32>, h: u32, kind: u32, size: vec3<f32>, k: u32) -> Hit 
     return hit;
 }
 
+// People
+//
+// In some lit rooms a resident stands or walks to and fro: one flat silhouette card per room
+// in furniture space, turned to face the eye, built from a head disc and capsules for the
+// torso, arms and legs.
+
+// Card of the room's resident at time `time`: centre on the floor (xz) and stride phase (w,
+// 0 when standing), or `present` false.
+struct Person {
+    at: vec3<f32>,
+    stride: f32,
+    present: bool,
+}
+
+fn person(h: u32, kind: u32, size: vec3<f32>, lit: bool) -> Person {
+    var pe: Person;
+    pe.present = g.extra.x > 0.5 && lit && rnd(h, 110u) < 0.55 && size.x > 1.6;
+    let lo = 0.5;
+    let hi = size.x - 0.5;
+    let z = mix(1.0, max(size.z - 1.4, 1.2), rnd(h, 111u));
+    var x = mix(lo, hi, rnd(h, 112u));
+    pe.stride = 0.0;
+    if rnd(h, 113u) < 0.5 {
+        // Walking: a triangle wave between the side walls at about 0.6 m/s.
+        let span = hi - lo;
+        let phase = g.eye.w * 0.6 / (2.0 * span) + rnd(h, 114u);
+        x = lo + span * (1.0 - abs(fract(phase) * 2.0 - 1.0));
+        pe.stride = sin(g.eye.w * 6.0 + rnd(h, 115u) * 6.0);
+    }
+
+    pe.at = vec3<f32>(x, 0.0, z);
+    return pe;
+}
+
+// Distance from `q` to the segment from `a` to `b`, minus `r`.
+fn capsule(q: vec2<f32>, a: vec2<f32>, b: vec2<f32>, r: f32) -> f32 {
+    let pa = q - a;
+    let ba = b - a;
+    let t = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+    return length(pa - ba * t) - r;
+}
+
+// Signed distance to the silhouette at card coordinates `q` (x across, y up, metres), with
+// the legs and arms swinging by `stride` in [-1, 1].
+fn person_dist(q: vec2<f32>, stride: f32) -> f32 {
+    let swing = stride * 0.16;
+    let head = length(q - vec2<f32>(0.0, 1.62)) - 0.11;
+    let torso = capsule(q, vec2<f32>(0.0, 0.95), vec2<f32>(0.0, 1.36), 0.17);
+    let neck = capsule(q, vec2<f32>(0.0, 1.36), vec2<f32>(0.0, 1.52), 0.05);
+    let legs = min(
+        capsule(q, vec2<f32>(-0.08, 0.9), vec2<f32>(-0.1 + swing, 0.05), 0.065),
+        capsule(q, vec2<f32>(0.08, 0.9), vec2<f32>(0.1 - swing, 0.05), 0.065),
+    );
+    let arms = min(
+        capsule(q, vec2<f32>(-0.2, 1.38), vec2<f32>(-0.25 - swing * 0.6, 0.9), 0.045),
+        capsule(q, vec2<f32>(0.2, 1.38), vec2<f32>(0.25 + swing * 0.6, 0.9), 0.045),
+    );
+    return min(min(head, neck), min(min(torso, legs), arms));
+}
+
+// Horizontal unit normal of the card at `pe`, facing `eye_l` (furniture space).
+fn card_normal(pe: Person, eye_l: vec3<f32>) -> vec3<f32> {
+    let d = eye_l.xz - pe.at.xz;
+    let n = d / max(length(d), 1e-3);
+    return vec3<f32>(n.x, 0.0, n.y);
+}
+
+// Distance along the furniture-space ray to the resident's silhouette, or 1e9.
+fn person_hit(ro: vec3<f32>, rd: vec3<f32>, pe: Person, eye_l: vec3<f32>) -> f32 {
+    if !pe.present {
+        return 1e9;
+    }
+
+    let n = card_normal(pe, eye_l);
+    let denom = dot(rd, n);
+    if abs(denom) < 1e-4 {
+        return 1e9;
+    }
+
+    let t = dot(pe.at - ro, n) / denom;
+    let p = ro + rd * t;
+    let across = vec3<f32>(-n.z, 0.0, n.x);
+    let q = vec2<f32>(dot(p - pe.at, across), p.y);
+    return select(1e9, t, t > 0.0 && person_dist(q, pe.stride) < 0.0);
+}
+
+// The resident's surface at furniture-space point `p`: skin, hair, top and trousers.
+fn shade_person(p: vec3<f32>, h: u32, pe: Person, eye_l: vec3<f32>) -> Hit {
+    var hit: Hit;
+    hit.p = p;
+    hit.emit = vec3<f32>(0.0);
+    hit.n = card_normal(pe, eye_l);
+    let skins = array<vec3<f32>, 4>(
+        vec3<f32>(0.80, 0.60, 0.48),
+        vec3<f32>(0.62, 0.42, 0.30),
+        vec3<f32>(0.42, 0.28, 0.20),
+        vec3<f32>(0.88, 0.70, 0.58),
+    );
+    let skin = skins[min(u32(rnd(h, 116u) * 4.0), 3u)];
+    let top = fabric(rnd(h, 117u)) * 1.1;
+    let trousers = mix(fabric(rnd(h, 118u)), DARK, 0.5);
+    let hair = mix(DARK, vec3<f32>(0.45, 0.30, 0.15), rnd(h, 119u));
+    if p.y > 1.66 {
+        hit.albedo = hair;
+    } else if p.y > 1.45 {
+        hit.albedo = skin;
+    } else if p.y > 0.92 {
+        let across = abs(dot(p - pe.at, vec3<f32>(-hit.n.z, 0.0, hit.n.x)));
+        hit.albedo = select(top, skin, across > 0.22 && p.y < 1.05);
+    } else {
+        hit.albedo = trousers;
+    }
+
+    return hit;
+}
+
 // Window shapes
 //
 // The building's style (`style()`) picks the windows: 0 modern (wide rectangles), 1 Altbau
@@ -1146,7 +1262,7 @@ fn light_room(hit: Hit, r: Room, ao: f32) -> vec3<f32> {
 }
 
 // Nearest furniture of room `r` along the ray closer than `t_max`, as (t, index): 0..4 the
-// layout's boxes, 4 the plant's pot, 5 and up its leaf balls, 99 none. The ray is in world space; furniture lives in the room's furniture space.
+// layout's boxes, 4 the plant's pot, 5 and up its leaf balls, 20 the resident, 99 none. The ray is in world space; furniture lives in the room's furniture space.
 fn nearest_item(ro: vec3<f32>, rd: vec3<f32>, r: Room, t_max: f32) -> vec2<f32> {
     let ro_l = to_room(ro, r);
     let rd_l = dir_to_room(rd, r.back);
@@ -1167,11 +1283,25 @@ fn nearest_item(ro: vec3<f32>, rd: vec3<f32>, r: Room, t_max: f32) -> vec2<f32> 
         best = plant;
     }
 
+    let pe = person(r.h, kind, size, room_lit(r));
+    let tp = person_hit(ro_l, rd_l, pe, to_room(eye(), r));
+    if tp < best.x {
+        best = vec2<f32>(tp, 20.0);
+    }
+
     return best;
 }
 
 // Shade furniture piece `k` of room `r` where the world ray meets it at `t`.
 fn shade_item(ro: vec3<f32>, rd: vec3<f32>, r: Room, k: u32, t: f32) -> vec3<f32> {
+    if k == 20u {
+        let pe = person(r.h, room_kind(r), room_size(r), room_lit(r));
+        var body = shade_person(to_room(ro, r) + dir_to_room(rd, r.back) * t, r.h, pe, to_room(eye(), r));
+        body.p = ro + rd * t;
+        body.n = dir_from_room(body.n, r.back);
+        return light_room(body, r, 1.0);
+    }
+
     if k >= 4u {
         var plant = shade_plant(to_room(ro, r) + dir_to_room(rd, r.back) * t, r.h, room_kind(r), room_size(r), k);
         plant.p = ro + rd * t;
@@ -1641,13 +1771,10 @@ fn fs_building(in: BuildingOut) -> @location(0) vec4<f32> {
     B = g.buildings[min(in.building, 8u)];
     let f = face(in.face);
     let p = in.local;
-    // Derivatives first, while control flow is still uniform.
+    // Derivatives first, while control flow is still uniform. Back faces are culled by the
+    // pipeline (every quad winds counter-clockwise seen from outside).
     let edge = quad_edges(p, f);
     let edge_px = edge / max(fwidth(edge), 1e-4);
-
-    if dot(f.normal, eye() - p) <= 0.0 {
-        discard;
-    }
 
     var col: vec3<f32>;
     if in.face < 4u {

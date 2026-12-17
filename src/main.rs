@@ -200,6 +200,9 @@ fn main() -> Result<()> {
         width: 1440,
         height: 900,
         msaa_samples: 4,
+        // Buildings hide one another through the depth test; without a format the toolkit
+        // attaches no depth buffer at all.
+        depth_format: Some(wgpu::TextureFormat::Depth24Plus),
         // Web: render into the page's full-window canvas, and fetch no asset manifest (the
         // demo has no files to load).
         canvas_id: Some("window-shader".into()),
