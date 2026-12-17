@@ -82,3 +82,17 @@ variables: `WINDOW_SHADER_PRESET` (`street`, `oblique`, `corner`, `aerial`),
 `WINDOW_SHADER_TIME` (time of day in `[0, 1)`, 0.5 is noon), `WINDOW_SHADER_STYLE` (`modern`,
 `altbau`, `arched`, `gruenderzeit`, `brick`), `WINDOW_SHADER_INTERIOR` (`flat`, `traced`,
 `atlas`) and `WINDOW_SHADER_DEBUG=1` (triangles shown, interior mapping off).
+
+## License
+
+Licensed under any of
+
+- European Union Public Licence 1.2 ([LICENSE-EUPL-1.2](LICENSE-EUPL-1.2))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+- Apache License 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+
+at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for
+inclusion in this work by you, as defined in the Apache-2.0 license, shall be licensed as
+above, without any additional terms or conditions.
