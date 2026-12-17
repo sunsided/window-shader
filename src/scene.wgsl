@@ -27,6 +27,7 @@ struct Globals {
     // x: glass reflectivity, y: furniture on, z: curtains on, w: wireframe overlay on.
     look: vec4<f32>,
     // x: interior mapping on (0 = show the wallpaper as a flat decal). y: fraction of walls with doors.
+    // z: window style (see "Window shapes").
     mode: vec4<f32>,
 }
 
@@ -325,7 +326,7 @@ fn furniture(h: u32, k: u32, size: vec3<f32>) -> Item {
                 case 0u: { return item(cx - 1.0, cx + 1.0, 0.0, 0.45, d - 0.95, d - 0.05, cloth, 0u); }
                 case 1u: { return item(cx - 1.0, cx + 1.0, 0.0, 0.88, d - 0.30, d - 0.05, cloth * 0.85, 0u); }
                 case 2u: { return item(cx - 0.55, cx + 0.55, 0.0, 0.40, d - 2.0, d - 1.45, WOOD, 0u); }
-                default: { return item(0.15, 0.55, 0.0, 1.45, d - 0.65, d - 0.25, vec3<f32>(0.20, 0.42, 0.18), 3u); }
+                default: { return item(cx + 1.1, cx + 1.55, 0.0, 0.55, d - 0.55, d - 0.1, WOOD * 0.8, 0u); }
             }
         }
         case 1u: {
@@ -399,17 +400,88 @@ fn wall_albedo(h: u32, u: f32, y: f32) -> vec3<f32> {
     }
 }
 
-// A framed picture on the room's back wall. `u` runs along the wall, `y` up from the floor.
-fn back_wall(h: u32, u: f32, y: f32, len: f32) -> vec3<f32> {
-    let col = wall_albedo(h, u, y);
-    let art_x = len * mix(0.3, 0.7, rnd(h, 7u));
-    let art = abs(vec2<f32>(u - art_x, y - 1.75)) - vec2<f32>(0.45, 0.32);
-    if max(art.x, art.y) >= 0.0 {
-        return col;
+// Where wall `wall` (0..3) of a room hangs a picture, if it does: centre along the wall
+// from the room's corner and height (xy), half size (zw); zw is zero for a bare wall.
+// About a third of the walls get one.
+fn picture_place(h: u32, wall: u32, len: f32) -> vec4<f32> {
+    let k = pcg(h ^ ((wall + 1u) * 0x85EBCA6Bu));
+    let half = vec2<f32>(mix(0.18, 0.5, rnd(k, 1u)), mix(0.15, 0.38, rnd(k, 2u)));
+    if rnd(k, 0u) > 0.35 || len < half.x * 2.0 + 0.8 {
+        return vec4<f32>(0.0);
     }
 
-    let paint = mix(palette(rnd(h, 8u)), fabric(rnd(h, 9u)), smoothstep(-0.3, 0.3, u - art_x + (y - 1.75) * 1.5));
-    return select(paint, DARK, max(art.x, art.y) > -0.04);
+    let c = vec2<f32>(mix(half.x + 0.4, len - half.x - 0.4, rnd(k, 3u)), mix(1.45, 1.7, rnd(k, 4u)));
+    return vec4<f32>(c, half);
+}
+
+// The picture's colour at `q` (metres from its centre), for a picture of half size `half`
+// seeded by `k`: frame, optional mount, then an abstract, a landscape or colour blocks.
+fn picture_color(k: u32, q: vec2<f32>, half: vec2<f32>) -> vec3<f32> {
+    let d = abs(q) - half;
+    let e = max(d.x, d.y);
+    let frame_w = mix(0.025, 0.06, rnd(k, 5u));
+    if e > -frame_w {
+        let frames = array<vec3<f32>, 4>(DARK, WOOD, vec3<f32>(0.75, 0.58, 0.25), WHITE);
+        return frames[min(u32(rnd(k, 6u) * 4.0), 3u)];
+    }
+
+    if rnd(k, 7u) < 0.5 && e > -frame_w - 0.05 {
+        return WHITE * 1.05;
+    }
+
+    let uv = q / half;
+    switch min(u32(rnd(k, 8u) * 3.0), 2u) {
+        case 0u: {
+            return mix(palette(rnd(k, 9u)), fabric(rnd(k, 10u)), smoothstep(-0.6, 0.6, uv.x + uv.y * 0.8));
+        }
+        case 1u: {
+            // Landscape: sky over two rows of hills.
+            let sky_col = mix(vec3<f32>(0.95, 0.6, 0.35), vec3<f32>(0.45, 0.65, 0.9), smoothstep(-0.2, 1.0, uv.y));
+            let far = 0.1 * sin(uv.x * 4.0 + rnd(k, 11u) * 6.0) - 0.1;
+            let near = 0.15 * sin(uv.x * 2.5 + rnd(k, 12u) * 6.0) - 0.45;
+            let hills = select(sky_col, vec3<f32>(0.30, 0.45, 0.35), uv.y < far);
+            return select(hills, vec3<f32>(0.18, 0.30, 0.20), uv.y < near);
+        }
+        default: {
+            // Colour blocks between black bars.
+            let cell = floor(uv * vec2<f32>(1.6, 1.3) + rnd(k, 13u));
+            let f = fract(uv * vec2<f32>(1.6, 1.3) + rnd(k, 13u));
+            let bar = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y)) < 0.04;
+            let tint = hash2f(cell + f32(k & 255u));
+            let block = select(WHITE, fabric(tint), tint > 0.55);
+            return select(block, DARK, bar);
+        }
+    }
+}
+
+// A rug on the floor of room `r` at world position `p`, in about 40 % of rooms: colour and
+// coverage. Bordered, striped or diamond-patterned.
+fn rug(r: Room, p: vec3<f32>) -> vec4<f32> {
+    if rnd(r.h, 45u) > 0.4 {
+        return vec4<f32>(0.0);
+    }
+
+    let q = to_room(p, r).xz;
+    let size = room_size(r).xz;
+    let c = size * vec2<f32>(mix(0.4, 0.6, rnd(r.h, 46u)), mix(0.45, 0.6, rnd(r.h, 47u)));
+    let half = vec2<f32>(min(mix(0.8, 1.4, rnd(r.h, 48u)), size.x * 0.4), min(mix(0.6, 1.1, rnd(r.h, 49u)), size.y * 0.35));
+    let d = abs(q - c) - half;
+    let e = max(d.x, d.y);
+    if e > 0.0 {
+        return vec4<f32>(0.0);
+    }
+
+    let base = fabric(rnd(r.h, 50u));
+    let trim = mix(palette(rnd(r.h, 51u)), WHITE, 0.3);
+    var col = base;
+    switch min(u32(rnd(r.h, 52u) * 3.0), 2u) {
+        case 0u: { col = select(base, base * 0.7, fract((q.x - c.x) * 3.0) < 0.5); }
+        case 1u: { col = select(base, trim * 0.8, fract((abs(q.x - c.x) + abs(q.y - c.y)) * 2.5) < 0.2); }
+        default: {}
+    }
+
+    col = select(col, trim, e > -0.14 && e < -0.07);
+    return vec4<f32>(col * (0.9 + 0.1 * hash2f(q * 60.0)), 1.0);
 }
 
 fn floor_albedo(h: u32, p: vec3<f32>) -> vec3<f32> {
@@ -451,11 +523,6 @@ fn item_albedo(it: Item, p: vec3<f32>, n: vec3<f32>, h: u32) -> Hit {
             let gap = step(0.08, fract(p.y / 0.42));
             hit.albedo = select(it.col, mix(it.col * 0.5, book, gap), n.x < -0.5);
         }
-        case 3u: {
-            // Potted plant: leafy noise on top of a pot.
-            let leaf = hash2f(p.xy * 18.0 + p.z * 7.0);
-            hit.albedo = select(it.col * (0.6 + 0.6 * leaf), vec3<f32>(0.45, 0.25, 0.15), p.y < 0.4);
-        }
         case 4u: {
             // Bed: duvet with a folded top band.
             hit.albedo = select(it.col, fabric(rnd(h, 23u)), p.z < it.mn.z + 1.2);
@@ -490,6 +557,216 @@ fn room_ao(p: vec3<f32>, n: vec3<f32>, size: vec3<f32>) -> f32 {
     let d = select(edge, far, abs(n) > vec3<f32>(0.5));
     let s = smoothstep(vec3<f32>(0.0), vec3<f32>(0.7), d);
     return (0.55 + 0.45 * s.x) * (0.55 + 0.45 * s.y) * (0.55 + 0.45 * s.z);
+}
+
+// Potted plants
+//
+// About 30 % of rooms, and every living room, get a plant by a window corner: a ray-traced
+// cylinder pot with soil, and foliage made of overlapping leaf balls (spheres), all in the
+// room's furniture space.
+
+const POT_R: f32 = 0.16;
+const POT_H: f32 = 0.38;
+
+// Where a room's plant stands, if it has one.
+struct Plant {
+    // Pot centre on the floor (furniture-space x and z).
+    base: vec2<f32>,
+    // Horizontal reach of the foliage from the stem, in metres.
+    spread: f32,
+    // Height of the top of the foliage, in metres.
+    top: f32,
+    present: bool,
+}
+
+fn plant_spec(h: u32, size: vec3<f32>) -> Plant {
+    var pl: Plant;
+    let living = u32(rnd(h, 1u) * 5.0) == 0u;
+    pl.present = living || rnd(h, 40u) < 0.3;
+    pl.base = vec2<f32>(select(size.x - 0.5, 0.5, rnd(h, 41u) < 0.5), mix(0.5, 0.75, rnd(h, 42u)));
+    pl.spread = mix(0.22, 0.38, rnd(h, 44u));
+    pl.top = mix(1.0, 1.6, rnd(h, 46u));
+    return pl;
+}
+
+// Leaf ball `i` (0..6): centre (xyz) and radius (w). Ball 0 sits low on the stem, the
+// others spiral around it up to the top.
+fn plant_ball(pl: Plant, h: u32, i: u32) -> vec4<f32> {
+    let angle = f32(i) * 2.4 + rnd(h, 60u + i) * 1.2;
+    let reach = pl.spread * select(mix(0.35, 0.8, rnd(h, 70u + i)), 0.1, i == 0u);
+    let r = mix(0.13, 0.2, rnd(h, 90u + i)) * pl.spread / 0.3;
+    let y = select(mix(POT_H + 0.3, pl.top - r, f32(i - 1u) / 5.0 + rnd(h, 80u + i) * 0.1), POT_H + r * 0.7, i == 0u);
+    return vec4<f32>(pl.base.x + cos(angle) * reach, y, pl.base.y + sin(angle) * reach, r);
+}
+
+// Entry distance of a unit ray into sphere `s` (centre xyz, radius w), or 1e9.
+fn ray_sphere(ro: vec3<f32>, rd: vec3<f32>, s: vec4<f32>) -> f32 {
+    let oc = ro - s.xyz;
+    let b = dot(oc, rd);
+    let disc = b * b - (dot(oc, oc) - s.w * s.w);
+    if disc < 0.0 {
+        return 1e9;
+    }
+
+    let t = -b - sqrt(disc);
+    return select(1e9, t, t > 0.0);
+}
+
+// Entry distance into the pot: its round side or the soil on top, or 1e9.
+fn ray_pot(ro: vec3<f32>, rd: vec3<f32>, pl: Plant) -> f32 {
+    var t = 1e9;
+    let o = ro.xz - pl.base;
+    let a = dot(rd.xz, rd.xz);
+    let b = dot(o, rd.xz);
+    let disc = b * b - a * (dot(o, o) - POT_R * POT_R);
+    if disc > 0.0 && a > 1e-6 {
+        let t0 = (-b - sqrt(disc)) / a;
+        let y = ro.y + rd.y * t0;
+        if t0 > 0.0 && y > 0.0 && y < POT_H {
+            t = t0;
+        }
+    }
+
+    if rd.y < 0.0 {
+        let tc = (POT_H - ro.y) / rd.y;
+        let q = ro.xz + rd.xz * tc - pl.base;
+        if tc > 0.0 && tc < t && dot(q, q) < POT_R * POT_R {
+            t = tc;
+        }
+    }
+
+    return t;
+}
+
+// Nearest hit on the room's plant, as (t, part): part 4 is the pot, 5 + i leaf ball i.
+fn plant_hit(ro: vec3<f32>, rd: vec3<f32>, h: u32, size: vec3<f32>) -> vec2<f32> {
+    let pl = plant_spec(h, size);
+    if !pl.present {
+        return vec2<f32>(1e9, 99.0);
+    }
+
+    var best = vec2<f32>(ray_pot(ro, rd, pl), 4.0);
+    for (var i = 0u; i < 6u; i++) {
+        let t = ray_sphere(ro, rd, plant_ball(pl, h, i));
+        if t < best.x {
+            best = vec2<f32>(t, 5.0 + f32(i));
+        }
+    }
+
+    return best;
+}
+
+// Surface of plant part `k` (see `plant_hit`) at furniture-space point `p`. The leaf balls
+// are split into leaf-sized patches of varying green with darker edges, and shade darker
+// underneath, as if the upper leaves shadow the lower ones.
+fn shade_plant(p: vec3<f32>, h: u32, size: vec3<f32>, k: u32) -> Hit {
+    let pl = plant_spec(h, size);
+    var hit: Hit;
+    hit.p = p;
+    hit.emit = vec3<f32>(0.0);
+    if k == 4u {
+        let on_soil = p.y > POT_H - 1e-3;
+        hit.n = select(normalize(vec3<f32>(p.x - pl.base.x, 0.0, p.z - pl.base.y)), vec3<f32>(0.0, 1.0, 0.0), on_soil);
+        let pot = select(vec3<f32>(0.55, 0.30, 0.20), WHITE, rnd(h, 43u) < 0.4);
+        hit.albedo = select(pot * select(1.0, 0.75, p.y > POT_H - 0.05), vec3<f32>(0.10, 0.07, 0.05), on_soil);
+        return hit;
+    }
+
+    let ball = plant_ball(pl, h, k - 5u);
+    hit.n = normalize(p - ball.xyz);
+    let q = hit.n * 5.0 + f32(k);
+    let cell = vec3<i32>(floor(q));
+    let f = fract(q);
+    let tone = rnd(hash3(cell.x, cell.y, u32(cell.z + 99)), 0u);
+    let edge = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y));
+    let green = mix(vec3<f32>(0.10, 0.30, 0.09), vec3<f32>(0.32, 0.50, 0.14), tone);
+    let under = mix(0.45, 1.0, hit.n.y * 0.5 + 0.5);
+    hit.albedo = green * mix(0.6, 1.0, smoothstep(0.0, 0.12, edge)) * under;
+    return hit;
+}
+
+// Window shapes
+//
+// g.mode.z picks the building's style: 0 modern (wide rectangles), 1 Altbau (tall casements
+// with a T or + shaped frame), 2 arched (round tops with fan glazing), 3 Gruenderzeit (Altbau
+// with arched ground and top floors). One signed distance function per shape serves the
+// facade cut-out, the reveal, the frames, the view out from inside and the sun patches.
+
+// A window opening in cell space (x from the cell's left edge, y from the storey floor).
+struct Shape {
+    lo: vec2<f32>,
+    // Upper right corner; for an arched window the apex of the arch.
+    hi: vec2<f32>,
+    // Round top: a half circle spanning [lo.x, hi.x] that peaks at hi.y.
+    arch: bool,
+    // 0 modern, 1 Altbau, 2 arched.
+    style: u32,
+}
+
+fn storeys() -> i32 {
+    return i32(round(g.building.z / g.cell.y));
+}
+
+// The window shape of `storey`.
+fn window_shape(storey: i32) -> Shape {
+    var style = u32(g.mode.z + 0.5);
+    if style == 3u {
+        style = select(1u, 2u, storey == 0 || storey == storeys() - 1);
+    }
+
+    let cx = g.cell.x * 0.5;
+    var s: Shape;
+    s.style = style;
+    s.arch = style == 2u;
+    switch style {
+        case 0u: {
+            s.lo = vec2<f32>(WIN_X, SILL_Y);
+            s.hi = vec2<f32>(g.cell.x - WIN_X, g.cell.y - HEAD_GAP);
+        }
+        case 1u: {
+            s.lo = vec2<f32>(cx - 0.62, 0.7);
+            s.hi = vec2<f32>(cx + 0.62, g.cell.y - 0.45);
+        }
+        default: {
+            s.lo = vec2<f32>(cx - 0.62, 0.7);
+            s.hi = vec2<f32>(cx + 0.62, g.cell.y - 0.32);
+        }
+    }
+
+    return s;
+}
+
+// Height where the arch starts; the top edge for a rectangular window.
+fn spring(s: Shape) -> f32 {
+    return select(s.hi.y, s.hi.y - (s.hi.x - s.lo.x) * 0.5, s.arch);
+}
+
+// Signed distance from `q` (cell space) to the window's outline; negative inside.
+fn window_dist(q: vec2<f32>, s: Shape) -> f32 {
+    let sp = spring(s);
+    let body = rect_dist(q, s.lo, vec2<f32>(s.hi.x, sp));
+    if !s.arch {
+        return body;
+    }
+
+    let c = vec2<f32>((s.lo.x + s.hi.x) * 0.5, sp);
+    let dome = max(length(q - c) - (s.hi.x - s.lo.x) * 0.5, sp - q.y);
+    return min(body, dome);
+}
+
+// Direction into the opening at `q`, in cell space: the reveal's normal.
+fn window_inward(q: vec2<f32>, s: Shape) -> vec2<f32> {
+    let e = 0.005;
+    let grad = vec2<f32>(
+        window_dist(q + vec2<f32>(e, 0.0), s) - window_dist(q - vec2<f32>(e, 0.0), s),
+        window_dist(q + vec2<f32>(0.0, e), s) - window_dist(q - vec2<f32>(0.0, e), s),
+    );
+    return -normalize(grad + vec2<f32>(1e-6, 0.0));
+}
+
+// Coverage of a glazing bar at distance `d` from its centre line, `w` its half width.
+fn bar(d: f32, w: f32) -> f32 {
+    return 1.0 - smoothstep(w - 0.008, w, abs(d));
 }
 
 // Floor plan
@@ -636,9 +913,7 @@ fn opening(p: vec3<f32>, axis: u32, storey: i32) -> vec2<f32> {
     let q = vec2<f32>(along - f32(seg) * g.cell.x, p.y - f32(storey) * g.cell.y);
 
     if line <= 0 || line >= select(n.y, n.x, axis == 0u) {
-        let lo = vec2<f32>(WIN_X, SILL_Y);
-        let hi = vec2<f32>(g.cell.x - WIN_X, g.cell.y - HEAD_GAP);
-        return vec2<f32>(rect_dist(q, lo, hi), 1.0);
+        return vec2<f32>(window_dist(q, window_shape(storey)), 1.0);
     }
 
     let d = door_at(axis, line, seg, storey);
@@ -699,11 +974,12 @@ fn light_room(hit: Hit, r: Room, ao: f32) -> vec3<f32> {
     return hit.albedo * ((lamp_light + window_light + vec3<f32>(0.004)) * ao + sun) + hit.emit;
 }
 
-// Nearest furniture of room `r` along the ray closer than `t_max`, as (t, index); index 99
-// when none. The ray is in world space; furniture lives in the room's furniture space.
+// Nearest furniture of room `r` along the ray closer than `t_max`, as (t, index): 0..4 the
+// layout's boxes, 4 the plant's pot, 5 and up its leaf balls, 99 none. The ray is in world space; furniture lives in the room's furniture space.
 fn nearest_item(ro: vec3<f32>, rd: vec3<f32>, r: Room, t_max: f32) -> vec2<f32> {
     let ro_l = to_room(ro, r);
-    let inv = safe_inv(dir_to_room(rd, r.back));
+    let rd_l = dir_to_room(rd, r.back);
+    let inv = safe_inv(rd_l);
     let size = room_size(r);
     var best = vec2<f32>(t_max, 99.0);
     for (var k = 0u; k < 4u; k++) {
@@ -714,11 +990,23 @@ fn nearest_item(ro: vec3<f32>, rd: vec3<f32>, r: Room, t_max: f32) -> vec2<f32> 
         }
     }
 
+    let plant = plant_hit(ro_l, rd_l, r.h, size);
+    if plant.x < best.x {
+        best = plant;
+    }
+
     return best;
 }
 
 // Shade furniture piece `k` of room `r` where the world ray meets it at `t`.
 fn shade_item(ro: vec3<f32>, rd: vec3<f32>, r: Room, k: u32, t: f32) -> vec3<f32> {
+    if k >= 4u {
+        var plant = shade_plant(to_room(ro, r) + dir_to_room(rd, r.back) * t, r.h, room_size(r), k);
+        plant.p = ro + rd * t;
+        plant.n = dir_from_room(plant.n, r.back);
+        return light_room(plant, r, 1.0);
+    }
+
     let it = furniture(r.h, k, room_size(r));
     let p_l = to_room(ro, r) + dir_to_room(rd, r.back) * t;
     var hit = item_albedo(it, p_l, box_normal(p_l, it.mn, it.mx), r.h);
@@ -734,7 +1022,8 @@ fn shade_slab(p: vec3<f32>, rd: vec3<f32>, r: Room) -> vec3<f32> {
     hit.emit = vec3<f32>(0.0);
     if rd.y < 0.0 {
         hit.n = vec3<f32>(0.0, 1.0, 0.0);
-        hit.albedo = floor_albedo(r.h, p);
+        let carpet = rug(r, p);
+        hit.albedo = mix(floor_albedo(r.h, p), carpet.rgb, carpet.a);
     } else {
         hit.n = vec3<f32>(0.0, -1.0, 0.0);
         hit.albedo = vec3<f32>(0.82, 0.81, 0.78);
@@ -748,23 +1037,56 @@ fn shade_slab(p: vec3<f32>, rd: vec3<f32>, r: Room) -> vec3<f32> {
 }
 
 // Wall of room `r` across `axis` at world position `p`; `edge` is the distance to the
-// wall's opening, for door frames and window reveals.
-fn shade_wall(p: vec3<f32>, rd: vec3<f32>, r: Room, axis: u32, edge: f32) -> vec3<f32> {
+// wall's opening, for door frames and window reveals. Interior walls may hang a picture.
+fn shade_wall(p: vec3<f32>, rd: vec3<f32>, r: Room, axis: u32, edge: f32, outer: bool) -> vec3<f32> {
     var hit: Hit;
     hit.p = p;
     hit.emit = vec3<f32>(0.0);
     hit.n = select(vec3<f32>(0.0, 0.0, -sign(rd.z)), vec3<f32>(-sign(rd.x), 0.0, 0.0), axis == 0u);
 
-    let local = to_room(p, r);
-    let size = room_size(r);
-    let is_back = (axis == 0u) == (r.back < 2u) && local.z > size.z - 0.01;
-    let u = select(p.x, p.z, axis == 0u);
-    hit.albedo = select(wall_albedo(r.h, u, local.y) * 0.95, back_wall(r.h, local.x, local.y, size.x), is_back);
+    let u = select(p.x - r.mn.x, p.z - r.mn.z, axis == 0u);
+    let y = p.y - r.mn.y;
+    hit.albedo = wall_albedo(r.h, u, y) * 0.95;
+    if !outer {
+        hit.albedo = hang_picture(hit.albedo, p, r, axis, u, y);
+    }
+
     if edge < 0.07 {
         hit.albedo = WHITE * 0.9;
     }
 
     return light_room(hit, r, room_ao(p - r.mn, hit.n, r.mx - r.mn));
+}
+
+// `albedo` with the wall's picture over it, if wall `axis` of room `r` has one at (`u`, `y`)
+// and it clears the wall's door.
+fn hang_picture(albedo: vec3<f32>, p: vec3<f32>, r: Room, axis: u32, u: f32, y: f32) -> vec3<f32> {
+    let centre = (r.mn + r.mx) * 0.5;
+    let side = select(p.z > centre.z, p.x > centre.x, axis == 0u);
+    let wall = axis * 2u + select(0u, 1u, side);
+    let len = select(r.mx.x - r.mn.x, r.mx.z - r.mn.z, axis == 0u);
+    let pic = picture_place(r.h, wall, len);
+    let q = vec2<f32>(u, y) - pic.xy;
+    if pic.z == 0.0 || any(abs(q) > pic.zw) {
+        return albedo;
+    }
+
+    // Skip pictures that would overlap the door of this wall.
+    var at = p;
+    if axis == 0u {
+        at.z = r.mn.z + pic.x;
+    } else {
+        at.x = r.mn.x + pic.x;
+    }
+
+    at.y = r.mn.y + pic.y;
+    let storey = i32(round(r.mn.y / g.cell.y));
+    if opening(at, axis, storey).x < pic.z + 0.15 {
+        return albedo;
+    }
+
+    let k = pcg(r.h ^ ((wall + 1u) * 0x85EBCA6Bu));
+    return picture_color(k, q, pic.zw);
 }
 
 // What a ray sees from the glass at world position `ro` going in direction `rd` (world),
@@ -804,7 +1126,7 @@ fn trace_rooms(ro_in: vec3<f32>, rd: vec3<f32>, start: vec2<i32>, storey: i32) -
             continue;
         }
 
-        return shade_wall(p, rd, r, axis, o.x);
+        return shade_wall(p, rd, r, axis, o.x, o.y > 0.5);
     }
 
     return vec3<f32>(0.002);
@@ -819,7 +1141,7 @@ fn interior(glass: vec3<f32>, rd_w: vec3<f32>, start: vec2<i32>, storey: i32) ->
         var flat_hit: Hit;
         flat_hit.p = glass;
         flat_hit.n = -rd_w;
-        flat_hit.albedo = back_wall(r.h, glass.x + glass.z, glass.y - r.mn.y, g.cell.x);
+        flat_hit.albedo = wall_albedo(r.h, glass.x + glass.z, glass.y - r.mn.y);
         flat_hit.emit = vec3<f32>(0.0);
         return light_room(flat_hit, r, 1.0);
     }
@@ -870,6 +1192,67 @@ fn sun_light(n: vec3<f32>) -> vec3<f32> {
     return sun_color() * max(dot(n, g.sun.xyz), 0.0) * smoothstep(-0.02, 0.08, g.sun.y);
 }
 
+// Base colour of the outer wall: grey concrete, or plaster in one of five pastel tones for
+// the historic styles, picked by the seed.
+fn facade_albedo() -> vec3<f32> {
+    if g.mode.z < 0.5 {
+        return vec3<f32>(0.52, 0.50, 0.47);
+    }
+
+    let tones = array<vec3<f32>, 5>(
+        vec3<f32>(0.80, 0.72, 0.58),
+        vec3<f32>(0.78, 0.62, 0.40),
+        vec3<f32>(0.80, 0.63, 0.57),
+        vec3<f32>(0.62, 0.66, 0.70),
+        vec3<f32>(0.74, 0.70, 0.60),
+    );
+    return tones[pcg(seed() + 3u) % 5u] * 0.72;
+}
+
+// Old-town plaster: a string course at each storey line, rusticated ground floor, stucco
+// lintels over Altbau windows, and an archivolt with keystone around arched ones.
+fn plaster(local: vec2<f32>, f: vec2<f32>, n: vec3<f32>, s: Shape) -> vec3<f32> {
+    let base = facade_albedo();
+    let light = base * 1.15;
+    var albedo = base * (0.95 + 0.05 * hash2f(local * 31.0));
+    let cx = (s.lo.x + s.hi.x) * 0.5;
+
+    // Rustication: horizontal grooves on the ground floor.
+    if local.y < g.cell.y && fract(f.y / 0.4) < 0.06 {
+        albedo *= 0.75;
+    }
+
+    // String course: a ledge at the storey line, shadowed underneath.
+    if f.y < 0.12 {
+        albedo = light;
+    } else if f.y < 0.16 || f.y > g.cell.y - 0.03 {
+        albedo *= 0.7;
+    }
+
+    if s.arch {
+        // Archivolt ring and keystone.
+        let c = vec2<f32>(cx, spring(s));
+        let r = (s.hi.x - s.lo.x) * 0.5;
+        let ring = length(f - c) - r;
+        if f.y > c.y && ring > 0.0 && ring < 0.12 {
+            albedo = light;
+        }
+
+        if abs(f.x - cx) < 0.09 + (f.y - s.hi.y) * 0.25 && f.y > s.hi.y - 0.02 && f.y < s.hi.y + 0.22 {
+            albedo = light * 1.05;
+        }
+    } else {
+        // Lintel: a cornice over the window with a shadow line under it.
+        let over = f.y - s.hi.y;
+        if abs(f.x - cx) < (s.hi.x - s.lo.x) * 0.5 + 0.16 && over > 0.04 && over < 0.26 {
+            albedo = select(light, base * 0.55, over < 0.07);
+        }
+    }
+
+    let uplight = vec3<f32>(1.0, 0.6, 0.3) * 0.06 * exp(-local.y * 0.12) * (1.0 - daylight());
+    return albedo * (sun_light(n) + sky_ambient() * 0.75 + uplight);
+}
+
 // Precast concrete panels with seams at the storey lines.
 fn concrete(local: vec2<f32>, f: vec2<f32>, n: vec3<f32>) -> vec3<f32> {
     let panel = floor(local / vec2<f32>(g.cell.x, g.cell.y));
@@ -888,42 +1271,64 @@ fn concrete(local: vec2<f32>, f: vec2<f32>, n: vec3<f32>) -> vec3<f32> {
     return albedo * (sun_light(n) + sky_ambient() * 0.75 + uplight);
 }
 
-// Window frame and mullions on the glass plane, as coverage in [0, 1].
-fn frame_mask(q: vec2<f32>, win: vec2<f32>, h: u32) -> f32 {
-    let border = min(min(q.x, win.x - q.x), min(q.y, win.y - q.y));
-    var m = 1.0 - smoothstep(0.05, 0.06, border);
-    if rnd(h, 24u) < 0.65 {
-        m = max(m, 1.0 - smoothstep(0.025, 0.035, abs(q.x - win.x * 0.5)));
-    }
+// Window frame and glazing bars at `q` (cell space) on the glass plane, as coverage in
+// [0, 1]. Modern windows pick their mullions per window; Altbau windows share a T or +
+// frame per building; arched windows get a transom at the spring line and a fan above.
+fn frame_mask(q: vec2<f32>, s: Shape, h: u32) -> f32 {
+    let w = select(0.06, 0.075, s.style != 0u);
+    var m = 1.0 - smoothstep(w - 0.01, w, -window_dist(q, s));
+    let cx = (s.lo.x + s.hi.x) * 0.5;
+    let sp = spring(s);
+    switch s.style {
+        case 0u: {
+            if rnd(h, 24u) < 0.65 {
+                m = max(m, bar(q.x - cx, 0.03));
+            }
 
-    if rnd(h, 25u) < 0.5 {
-        m = max(m, 1.0 - smoothstep(0.025, 0.035, abs(q.y - (win.y - 0.55))));
+            if rnd(h, 25u) < 0.5 {
+                m = max(m, bar(q.y - (s.hi.y - 0.55), 0.03));
+            }
+        }
+        case 1u: {
+            let cross = (pcg(seed() + 77u) & 1u) == 1u;
+            let transom = mix(s.lo.y, s.hi.y, select(0.72, 0.62, cross));
+            m = max(m, bar(q.y - transom, 0.04));
+            if cross || q.y < transom {
+                m = max(m, bar(q.x - cx, 0.035));
+            }
+        }
+        default: {
+            m = max(m, bar(q.y - sp, 0.035));
+            m = max(m, bar(q.x - cx, 0.03));
+            if q.y > sp {
+                let rel = q - vec2<f32>(cx, sp);
+                let step_a = PI / 4.0;
+                let a = atan2(rel.y, rel.x) / step_a;
+                m = max(m, bar(abs(fract(a + 0.5) - 0.5) * step_a * length(rel), 0.022));
+            }
+        }
     }
 
     return m;
 }
 
 // Everything seen through one window opening: reveal, frame, glass, room.
-fn window(world: vec3<f32>, f: Face, cell: vec2<f32>, fl: vec2<f32>, h: u32) -> vec3<f32> {
+fn window(world: vec3<f32>, f: Face, cell: vec2<f32>, fl: vec2<f32>, h: u32, s: Shape) -> vec3<f32> {
     let rd_w = normalize(world - g.eye.xyz);
     let rd = vec3<f32>(dot(rd_w, f.tangent), dot(rd_w, f.bitangent), -dot(rd_w, f.normal));
     let ro = vec3<f32>(fl, 0.0);
 
     // Step back to the glass plane; if that leaves the opening, the ray hit the reveal.
     let g_pos = ro + rd * (INSET / rd.z);
-    let lo = vec2<f32>(WIN_X, SILL_Y);
-    let hi = vec2<f32>(g.cell.x - WIN_X, g.cell.y - HEAD_GAP);
-    if any(g_pos.xy < lo) || any(g_pos.xy > hi) {
-        let reveal_n = select(
-            select(-f.tangent, f.tangent, g_pos.x < lo.x),
-            select(-f.bitangent, f.bitangent, g_pos.y < lo.y),
-            g_pos.x >= lo.x && g_pos.x <= hi.x,
-        );
-        return vec3<f32>(0.42, 0.40, 0.38) * (sun_light(reveal_n) + sky_ambient() * 0.45);
+    if window_dist(g_pos.xy, s) > 0.0 {
+        let n2 = window_inward(g_pos.xy, s);
+        let reveal_n = f.tangent * n2.x + f.bitangent * n2.y;
+        return facade_albedo() * 0.8 * (sun_light(reveal_n) + sky_ambient() * 0.45);
     }
 
-    let frame_col = vec3<f32>(0.10, 0.10, 0.11) * (sun_light(f.normal) + sky_ambient() * 0.8);
-    let frame = frame_mask(g_pos.xy - lo, hi - lo, h);
+    let paint = select(vec3<f32>(0.10, 0.10, 0.11), vec3<f32>(0.80, 0.78, 0.73), s.style != 0u);
+    let frame_col = paint * (sun_light(f.normal) + sky_ambient() * 0.8);
+    let frame = frame_mask(g_pos.xy, s, h);
 
     // The room behind this window, traced in world space so every window of a room agrees.
     let glass_pos = world + rd_w * (INSET / rd.z);
@@ -951,18 +1356,23 @@ fn facade(world: vec3<f32>, f: Face) -> vec3<f32> {
     let fi = u32(dot(f.normal, vec3<f32>(1.0, 2.0, 3.0)) + 4.0);
     let h = hash3(i32(cell.x), i32(cell.y), fi * 131u + u32(g.cell.z));
 
-    let opening = fl.x > WIN_X && fl.x < g.cell.x - WIN_X && fl.y > SILL_Y && fl.y < g.cell.y - HEAD_GAP;
-    if opening {
-        return window(world, f, cell, fl, h);
+    let shape = window_shape(i32(cell.y));
+    if window_dist(fl, shape) < 0.0 {
+        return window(world, f, cell, fl, h, shape);
     }
 
-    // Sill: a lighter ledge under each window.
-    let sill = fl.y > SILL_Y - 0.08 && fl.y <= SILL_Y && fl.x > WIN_X - 0.08 && fl.x < g.cell.x - WIN_X + 0.08;
+    // Sill: a lighter ledge under each window, deeper on historic facades.
+    let lip = select(0.08, 0.14, shape.style != 0u);
+    let sill = fl.y > shape.lo.y - lip && fl.y <= shape.lo.y && fl.x > shape.lo.x - lip && fl.x < shape.hi.x + lip;
     if sill {
         return vec3<f32>(0.62, 0.61, 0.58) * (sun_light(vec3<f32>(0.0, 1.0, 0.0)) + sky_ambient());
     }
 
-    return concrete(local, fl, f.normal);
+    if g.mode.z < 0.5 {
+        return concrete(local, fl, f.normal);
+    }
+
+    return plaster(local, fl, f.normal, shape);
 }
 
 fn roof(world: vec3<f32>, f: Face) -> vec3<f32> {

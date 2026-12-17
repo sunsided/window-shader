@@ -141,7 +141,12 @@ impl App {
                 flag(s.curtains),
                 flag(s.wireframe),
             ],
-            mode: [flag(s.interior_mapping), s.doors, 0.0, 0.0],
+            mode: [
+                flag(s.interior_mapping),
+                s.doors,
+                s.window_style.shader_index(),
+                0.0,
+            ],
         }
     }
 }
@@ -153,12 +158,19 @@ fn with_w(v: [f32; 3], w: f32) -> [f32; 4] {
 
 /// Open the window and run the demo until Escape or the window closes.
 fn main() -> Result<()> {
+    #[cfg(not(target_arch = "wasm32"))]
     env_logger::init();
+
     run::<App>(AppConfig {
         title: "window-shader · interior mapping".into(),
         width: 1440,
         height: 900,
         msaa_samples: 4,
+        // Web: render into the page's full-window canvas, and fetch no asset manifest (the
+        // demo has no files to load).
+        canvas_id: Some("window-shader".into()),
+        web_css_size: true,
+        web_preload: Some(Vec::new()),
         ..Default::default()
     })
 }

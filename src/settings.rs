@@ -43,6 +43,61 @@ pub struct Settings {
     pub columns_z: u32,
     /// Storeys. At least 1.
     pub floors: u32,
+    /// Shape of the windows and the look of the facade.
+    pub window_style: WindowStyle,
+}
+
+/// Window shape and facade of the tower.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WindowStyle {
+    /// Wide rectangles in a concrete facade, mullions per window.
+    #[default]
+    Modern,
+    /// Tall Berlin casements with a T or + frame, stucco lintels, pastel plaster.
+    Altbau,
+    /// Round-top windows with fan glazing and keystones.
+    Arched,
+    /// Altbau, with arched windows on the ground and top floors.
+    Gruenderzeit,
+}
+
+impl WindowStyle {
+    /// Every style, in panel order.
+    pub const ALL: [Self; 4] = [Self::Modern, Self::Altbau, Self::Arched, Self::Gruenderzeit];
+
+    /// Label shown in the panel.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Modern => "Modern",
+            Self::Altbau => "Altbau",
+            Self::Arched => "Arched",
+            Self::Gruenderzeit => "Gründerzeit",
+        }
+    }
+
+    /// Parse a style from its label, ignoring case; `gruenderzeit` also matches.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        if name.eq_ignore_ascii_case("gruenderzeit") {
+            return Some(Self::Gruenderzeit);
+        }
+
+        Self::ALL
+            .into_iter()
+            .find(|s| s.label().eq_ignore_ascii_case(name))
+    }
+
+    /// The style's index for the shader (`mode.z` in `scene.wgsl`).
+    #[must_use]
+    pub fn shader_index(self) -> f32 {
+        match self {
+            Self::Modern => 0.0,
+            Self::Altbau => 1.0,
+            Self::Arched => 2.0,
+            Self::Gruenderzeit => 3.0,
+        }
+    }
 }
 
 /// Length of a full simulated day while [`Settings::animate_time`] is on, in seconds.
@@ -65,6 +120,7 @@ impl Default for Settings {
             columns_x: 7,
             columns_z: 5,
             floors: 10,
+            window_style: WindowStyle::default(),
         }
     }
 }

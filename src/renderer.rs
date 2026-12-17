@@ -41,7 +41,8 @@ pub struct Globals {
     pub cell: [f32; 4],
     /// Reflectivity, furniture, curtains, wireframe (flags as 0 or 1).
     pub look: [f32; 4],
-    /// Interior mapping on (0 or 1), fraction of interior walls with doors; the rest unused.
+    /// Interior mapping on (0 or 1), fraction of interior walls with doors, window style
+    /// index; w unused.
     pub mode: [f32; 4],
 }
 

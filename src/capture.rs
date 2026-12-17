@@ -3,7 +3,7 @@
 use game_toolkit::prelude::Context;
 
 use crate::camera::{OrbitCamera, Preset};
-use crate::settings::Settings;
+use crate::settings::{Settings, WindowStyle};
 
 /// Frame on which the screenshot is requested; earlier frames let the pipelines warm up.
 const SHOT_FRAME: u32 = 5;
@@ -22,6 +22,8 @@ pub struct Capture {
     time_of_day: Option<f32>,
     /// Show the debug view: triangles outlined, interior mapping off.
     debug: bool,
+    /// Window style to shoot, if given.
+    style: Option<WindowStyle>,
     /// Frames seen so far.
     frame: u32,
 }
@@ -29,7 +31,8 @@ pub struct Capture {
 impl Capture {
     /// A capture when `WINDOW_SHADER_SCREENSHOT` is set. `WINDOW_SHADER_PRESET` and
     /// `WINDOW_SHADER_TIME` pick the view and time, and `WINDOW_SHADER_DEBUG` (any value)
-    /// turns on the debug view; unknown or unparsable values fall back to
+    /// turns on the debug view, `WINDOW_SHADER_STYLE` (`modern`, `altbau`, `arched`,
+    /// `gruenderzeit`) the window style; unknown or unparsable values fall back to
     /// the corner preset and the default time.
     pub fn from_env() -> Option<Self> {
         let path = std::env::var("WINDOW_SHADER_SCREENSHOT").ok()?;
@@ -46,6 +49,9 @@ impl Capture {
             preset,
             time_of_day,
             debug: std::env::var_os("WINDOW_SHADER_DEBUG").is_some(),
+            style: std::env::var("WINDOW_SHADER_STYLE")
+                .ok()
+                .and_then(|name| WindowStyle::from_name(&name)),
             frame: 0,
         })
     }
@@ -54,6 +60,10 @@ impl Capture {
     pub fn configure(&self, settings: &mut Settings, camera: &mut OrbitCamera) {
         if let Some(t) = self.time_of_day {
             settings.time_of_day = t.rem_euclid(1.0);
+        }
+
+        if let Some(style) = self.style {
+            settings.window_style = style;
         }
 
         if self.debug {

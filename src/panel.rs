@@ -5,7 +5,7 @@ use game_toolkit::prelude::egui::{
 };
 
 use crate::camera::{OrbitCamera, Preset};
-use crate::settings::Settings;
+use crate::settings::{Settings, WindowStyle};
 
 /// Warm lamp-light amber, the theme's accent.
 const ACCENT: Color32 = Color32::from_rgb(255, 184, 92);
@@ -86,6 +86,8 @@ pub fn show(
     fps: f32,
 ) -> Option<Preset> {
     let mut preset = None;
+    // Fit short windows: scroll the sections rather than run off the screen.
+    let max_height = ctx.content_rect().height() - 120.0;
     egui::Window::new("window-shader")
         .title_bar(false)
         .resizable(false)
@@ -93,11 +95,16 @@ pub fn show(
         .default_width(300.0)
         .show(ctx, |ui| {
             header(ui);
-            section(ui, "Time of day", |ui| time_section(ui, settings));
-            section(ui, "Rooms", |ui| rooms_section(ui, settings));
-            section(ui, "Tower", |ui| tower_section(ui, settings));
-            section(ui, "Camera", |ui| preset = camera_section(ui, camera));
-            section(ui, "Behind the trick", |ui| debug_section(ui, settings));
+            egui::ScrollArea::vertical()
+                .max_height(max_height)
+                .min_scrolled_height(max_height)
+                .show(ui, |ui| {
+                    section(ui, "Time of day", |ui| time_section(ui, settings));
+                    section(ui, "Rooms", |ui| rooms_section(ui, settings));
+                    section(ui, "Tower", |ui| tower_section(ui, settings));
+                    section(ui, "Camera", |ui| preset = camera_section(ui, camera));
+                    section(ui, "Behind the trick", |ui| debug_section(ui, settings));
+                });
         });
     fps_badge(ctx, fps);
 
@@ -192,8 +199,13 @@ fn rooms_section(ui: &mut egui::Ui, s: &mut Settings) {
     });
 }
 
-/// Window grid of the tower.
+/// Window style and grid of the tower.
 fn tower_section(ui: &mut egui::Ui, s: &mut Settings) {
+    ui.horizontal_wrapped(|ui| {
+        for style in WindowStyle::ALL {
+            ui.selectable_value(&mut s.window_style, style, style.label());
+        }
+    });
     ui.add(egui::Slider::new(&mut s.floors, 1..=30).text("storeys"));
     ui.add(egui::Slider::new(&mut s.columns_x, 1..=16).text("front windows"));
     ui.add(egui::Slider::new(&mut s.columns_z, 1..=16).text("side windows"));

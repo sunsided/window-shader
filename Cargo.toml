@@ -11,6 +11,9 @@ publish = false
 # No audio or gamepad: the demo needs neither, and they pull system libraries on Linux.
 game-toolkit = { version = "0.17", default-features = false, features = ["ui"] }
 bytemuck = { version = "1.25", features = ["derive"] }
+
+# On the web the toolkit logs to the browser console itself.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 env_logger = "0.11"
 
 [lints.rust]

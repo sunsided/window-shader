@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>window-shader · interior mapping</title>
+    <meta name="description" content="Interior mapping in WGSL: flat facades that show furnished rooms from every angle." />
+    <!-- ?webgl forces the WebGL2 fallback: hide WebGPU before wgpu looks for it. For
+         browsers whose WebGPU is present but broken. -->
+    <script>
+      if (new URLSearchParams(location.search).has("webgl")) {
+        Object.defineProperty(navigator, "gpu", { value: undefined });
+      }
+    </script>
+    <link data-trunk rel="rust" data-bin="window-shader" data-wasm-opt="z" />
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #0e1018; }
+      /* Fill the window; the toolkit renders at this CSS size times devicePixelRatio.
+         touch-action: none hands touches to the demo instead of scrolling the page. */
+      canvas { display: block; width: 100vw; height: 100vh; outline: none; touch-action: none; }
+    </style>
+  </head>
+  <body>
+    <canvas id="window-shader" tabindex="0"></canvas>
+  </body>
+</html>
