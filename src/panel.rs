@@ -5,7 +5,7 @@ use game_toolkit::prelude::egui::{
 };
 
 use crate::camera::{OrbitCamera, Preset};
-use crate::settings::{Settings, WindowStyle};
+use crate::settings::{Interior, Settings, WindowStyle};
 
 /// Warm lamp-light amber, the theme's accent.
 const ACCENT: Color32 = Color32::from_rgb(255, 184, 92);
@@ -183,10 +183,12 @@ fn rooms_section(ui: &mut egui::Ui, s: &mut Settings) {
             .text("glass")
             .show_value(false),
     );
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.toggle_value(&mut s.furniture, "Furniture");
         ui.toggle_value(&mut s.curtains, "Curtains");
+        ui.toggle_value(&mut s.people, "People");
     });
+    ui.checkbox(&mut s.lights_follow_clock, "Lamps follow the clock");
     ui.horizontal(|ui| {
         ui.label(
             RichText::new(format!("seed {}", s.seed))
@@ -199,7 +201,7 @@ fn rooms_section(ui: &mut egui::Ui, s: &mut Settings) {
     });
 }
 
-/// Window style and grid of the tower.
+/// Window style and grid of the tower, and the block around it.
 fn tower_section(ui: &mut egui::Ui, s: &mut Settings) {
     ui.horizontal_wrapped(|ui| {
         for style in WindowStyle::ALL {
@@ -209,6 +211,15 @@ fn tower_section(ui: &mut egui::Ui, s: &mut Settings) {
     ui.add(egui::Slider::new(&mut s.floors, 1..=30).text("storeys"));
     ui.add(egui::Slider::new(&mut s.columns_x, 1..=16).text("front windows"));
     ui.add(egui::Slider::new(&mut s.columns_z, 1..=16).text("side windows"));
+    ui.add(
+        egui::Slider::new(&mut s.balconies, 0.0..=1.0)
+            .text("balconies")
+            .show_value(false),
+    );
+    ui.horizontal(|ui| {
+        ui.toggle_value(&mut s.city, "City block");
+        ui.toggle_value(&mut s.shops, "Shops");
+    });
 }
 
 /// Preset buttons, auto-orbit and field of view. Returns the preset clicked.
@@ -244,12 +255,19 @@ fn camera_section(ui: &mut egui::Ui, cam: &mut OrbitCamera) -> Option<Preset> {
 
 /// Switches that take the illusion apart.
 fn debug_section(ui: &mut egui::Ui, s: &mut Settings) {
-    ui.checkbox(&mut s.interior_mapping, "Interior mapping");
+    ui.horizontal_wrapped(|ui| {
+        for mode in Interior::ALL {
+            ui.selectable_value(&mut s.interior, mode, mode.label());
+        }
+    });
     ui.checkbox(&mut s.wireframe, "Show the triangles");
     ui.label(
-        RichText::new("Turn mapping off to see the same room as a flat decal.")
-            .small()
-            .color(MUTED),
+        RichText::new(
+            "Flat shows the same room as a decal on the glass. The atlas is the classic \
+             cubemap trick: cheaper, but rooms no longer connect.",
+        )
+        .small()
+        .color(MUTED),
     );
 }
 

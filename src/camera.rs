@@ -28,6 +28,16 @@ pub struct OrbitCamera {
     pub auto_orbit: bool,
     /// Speed of [`Self::auto_orbit`], in radians per second.
     pub orbit_speed: f32,
+    /// Neighbouring buildings the eye must not enter, as boxes (min x, min z, max x, max z,
+    /// height). Set with [`Self::set_obstacles`].
+    obstacles: Vec<[f32; 5]>,
+    /// Distance from the look-at point to the eye actually used. Eases towards
+    /// [`Self::arm_limit`] in [`Self::update`], so orbiting past a neighbour glides rather
+    /// than jumps. 0 until first set.
+    arm: f32,
+    /// [`Self::distance`], shortened when a neighbour stands in between. Recomputed by
+    /// [`Self::constrain`].
+    arm_limit: f32,
 }
 
 /// Camera positions that show the effect well, picked from the panel.
@@ -77,6 +87,9 @@ impl Default for OrbitCamera {
             fov_deg: 50.0,
             auto_orbit: true,
             orbit_speed: 0.05,
+            obstacles: Vec::new(),
+            arm: 0.0,
+            arm_limit: 0.0,
         };
         cam.apply_preset(Preset::Corner, [12.6, 9.0, 32.0]);
         cam
@@ -98,6 +111,7 @@ impl OrbitCamera {
         self.distance = distance;
         self.target_height = height;
         self.constrain(extent);
+        self.arm = self.arm_limit;
     }
 
     /// Orbit on left drag, raise and lower the look-at point on right drag, zoom on scroll.
@@ -130,9 +144,22 @@ impl OrbitCamera {
 
         self.yaw = self.yaw.rem_euclid(std::f32::consts::TAU);
         self.constrain(extent);
+        self.arm = if self.arm > 0.0 {
+            self.arm + (self.arm_limit - self.arm) * (1.0 - (-6.0 * dt).exp())
+        } else {
+            self.arm_limit
+        };
     }
 
-    /// Keep the eye outside the tower and above the ground.
+    /// Replace the neighbours the eye stays out of: boxes as (min x, min z, max x, max z,
+    /// height) in metres. The tower itself is handled by [`Self::constrain`].
+    pub fn set_obstacles(&mut self, obstacles: impl IntoIterator<Item = [f32; 5]>) {
+        self.obstacles.clear();
+        self.obstacles.extend(obstacles);
+    }
+
+    /// Keep the eye outside the tower and above the ground, and in front of any neighbour
+    /// between it and the tower.
     pub fn constrain(&mut self, extent: [f32; 3]) {
         self.pitch = self.pitch.clamp(-1.2, 1.45);
         self.target_height = self.target_height.clamp(0.0, extent[2] + 5.0);
@@ -148,17 +175,44 @@ impl OrbitCamera {
         // ...and above the ground.
         let lowest = (MIN_EYE_HEIGHT - self.target_height) / self.distance;
         self.pitch = self.pitch.max(lowest.clamp(-1.0, 1.0).asin());
+
+        self.arm_limit = self.distance;
+        let dir = self.direction();
+        let from = self.target();
+        for b in &self.obstacles {
+            let c = WALL_CLEARANCE;
+            let lo = [b[0] - c, -1.0, b[1] - c];
+            let hi = [b[2] + c, b[4] + c, b[3] + c];
+            if let Some(t) = ray_enters_box(from, dir, lo, hi) {
+                self.arm_limit = self.arm_limit.min(t.max(3.0));
+            }
+        }
+
+        // Zooming in takes effect at once; only neighbours ease the arm in.
+        self.arm = self.arm.min(self.distance);
+    }
+
+    /// Unit vector from the look-at point towards the eye.
+    fn direction(&self) -> [f32; 3] {
+        let (sy, cy) = self.yaw.sin_cos();
+        let (sp, cp) = self.pitch.sin_cos();
+        [cp * sy, sp, cp * cy]
     }
 
     /// The eye position in world space, in metres.
     #[must_use]
     pub fn eye(&self) -> [f32; 3] {
-        let (sy, cy) = self.yaw.sin_cos();
-        let (sp, cp) = self.pitch.sin_cos();
+        let d = self.direction();
+        let arm = if self.arm > 0.0 {
+            self.arm
+        } else {
+            self.distance
+        };
+
         [
-            self.distance * cp * sy,
-            self.target_height + self.distance * sp,
-            self.distance * cp * cy,
+            d[0] * arm,
+            (self.target_height + d[1] * arm).max(MIN_EYE_HEIGHT),
+            d[2] * arm,
         ]
     }
 
@@ -186,6 +240,29 @@ impl OrbitCamera {
         let up = cross(right, forward);
         [forward, right, up]
     }
+}
+
+/// Distance along the unit ray `from` + t `dir` where it enters the box [`lo`, `hi`], if it
+/// does at a positive distance. A ray starting inside reports nothing.
+fn ray_enters_box(from: [f32; 3], dir: [f32; 3], lo: [f32; 3], hi: [f32; 3]) -> Option<f32> {
+    let mut near = f32::NEG_INFINITY;
+    let mut far = f32::INFINITY;
+    for i in 0..3 {
+        if dir[i].abs() < 1e-6 {
+            if from[i] < lo[i] || from[i] > hi[i] {
+                return None;
+            }
+
+            continue;
+        }
+
+        let a = (lo[i] - from[i]) / dir[i];
+        let b = (hi[i] - from[i]) / dir[i];
+        near = near.max(a.min(b));
+        far = far.min(a.max(b));
+    }
+
+    (near <= far && near > 0.0).then_some(near)
 }
 
 /// `a - b`.
@@ -233,6 +310,35 @@ mod tests {
                 "{preset:?} eye {eye:?} is underground"
             );
         }
+    }
+
+    /// A neighbour between the tower and the eye pulls the eye in front of it, and letting
+    /// go of it restores the chosen distance.
+    #[test]
+    fn neighbours_shorten_the_arm() {
+        let mut cam = OrbitCamera {
+            yaw: 0.0,
+            pitch: 0.0,
+            distance: 80.0,
+            auto_orbit: false,
+            ..OrbitCamera::default()
+        };
+        let settle = |cam: &mut OrbitCamera| {
+            for _ in 0..200 {
+                cam.update(0.05, EXTENT);
+            }
+        };
+        cam.set_obstacles([[-10.0, 40.0, 10.0, 60.0, 30.0]]);
+        settle(&mut cam);
+        let eye = cam.eye();
+        assert!(
+            eye[2] < 40.0 - WALL_CLEARANCE + 1e-3,
+            "eye {eye:?} is inside the neighbour"
+        );
+
+        cam.set_obstacles([]);
+        settle(&mut cam);
+        assert!((cam.eye()[2] - 80.0).abs() < 1e-3);
     }
 
     /// The basis is orthonormal and looks at the target.

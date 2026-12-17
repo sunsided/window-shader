@@ -3,14 +3,16 @@
 //!
 //! ```mermaid
 //! flowchart LR
-//!     S[Settings + OrbitCamera] --> G[Globals uniform]
+//!     S[Settings + OrbitCamera + city layout] --> G[Globals uniform]
 //!     G --> Sky[sky pass: fullscreen triangle]
-//!     G --> B[building pass: 5 flat quads]
+//!     G --> B[building pass: 5 flat quads per building, instanced]
 //!     Sky --> T[frame target]
 //!     B --> T
 //! ```
 
 use game_toolkit::prelude::{CustomPass, wgpu};
+
+use crate::city::MAX_BUILDINGS;
 
 /// The shader for both passes.
 pub const SHADER: &str = include_str!("scene.wgsl");
@@ -35,15 +37,29 @@ pub struct Globals {
     pub cam_fwd: [f32; 4],
     /// Direction to the sun; w: daylight in `[0, 1]`.
     pub sun: [f32; 4],
-    /// Half width, half depth, height of the tower (metres), and the open-plan fraction.
-    pub building: [f32; 4],
-    /// Cell width, storey height, seed, fraction of lit rooms.
+    /// Cell width, upper storey height, time of day in `[0, 1)`, fraction of occupied rooms.
     pub cell: [f32; 4],
     /// Reflectivity, furniture, curtains, wireframe (flags as 0 or 1).
     pub look: [f32; 4],
-    /// Interior mapping on (0 or 1), fraction of interior walls with doors, window style
-    /// index; w unused.
+    /// Interior mode (0 flat, 1 traced, 2 atlas), fraction of interior walls with doors,
+    /// number of buildings, lights follow the clock (0 or 1).
     pub mode: [f32; 4],
+    /// People on (0 or 1); yzw unused.
+    pub extra: [f32; 4],
+    /// The buildings; the first `mode.z` are drawn.
+    pub buildings: [BuildingGpu; MAX_BUILDINGS],
+}
+
+/// One building as the shader's `Building` struct sees it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct BuildingGpu {
+    /// Footprint centre x and z, half width and half depth, in metres.
+    pub place: [f32; 4],
+    /// Height in metres, seed, window style index, open-plan fraction.
+    pub shape: [f32; 4],
+    /// Ground storey height in metres, shops (0 or 1), balcony fraction; w unused.
+    pub floors: [f32; 4],
 }
 
 /// The pipelines, built for one target configuration.
@@ -110,8 +126,9 @@ impl Renderer {
         }
     }
 
-    /// Upload `globals` and draw sky, ground and tower over the whole target.
-    pub fn draw(&mut self, pass: &mut CustomPass<'_>, globals: &Globals) {
+    /// Upload `globals` and draw sky, ground and the first `buildings` buildings over the
+    /// whole target.
+    pub fn draw(&mut self, pass: &mut CustomPass<'_>, globals: &Globals, buildings: u32) {
         pass.queue
             .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(globals));
         self.ensure_pipelines(pass);
@@ -124,7 +141,7 @@ impl Renderer {
         rp.set_pipeline(&pipelines.sky);
         rp.draw(0..3, 0..1);
         rp.set_pipeline(&pipelines.building);
-        rp.draw(0..BUILDING_VERTICES, 0..1);
+        rp.draw(0..BUILDING_VERTICES, 0..buildings);
     }
 
     /// Build the pipelines for the pass's target unless they already match it.
@@ -151,25 +168,40 @@ impl Renderer {
                 bind_group_layouts: &[Some(&self.layout)],
                 immediate_size: 0,
             });
-        let build = |vs: &str, fs: &str| pipeline(pass, &layout, &module, vs, fs);
+        let build = |vs: &str, fs: &str, depth| pipeline(pass, &layout, &module, [vs, fs], depth);
 
         self.pipelines = Some(Pipelines {
             format: pass.format(),
             samples,
-            sky: build("vs_sky", "fs_sky"),
-            building: build("vs_building", "fs_building"),
+            sky: build("vs_sky", "fs_sky", pass.depth_stencil()),
+            building: build("vs_building", "fs_building", depth_test(pass)),
         });
     }
 }
 
-/// One render pipeline of `module` matching the pass's target: no blending, no culling (the
-/// building shader discards back faces itself), depth attached but untouched.
+/// The pass's depth attachment with testing and writing on, so nearer buildings hide
+/// farther ones. `None` when the target has no depth.
+fn depth_test(pass: &CustomPass<'_>) -> Option<wgpu::DepthStencilState> {
+    pass.depth_stencil().map(|mut d| {
+        d.depth_write_enabled = Some(true);
+        d.depth_compare = Some(if pass.reversed_z() {
+            wgpu::CompareFunction::Greater
+        } else {
+            wgpu::CompareFunction::Less
+        });
+        d
+    })
+}
+
+/// One render pipeline of `module` matching the pass's target, with the vertex and fragment
+/// entry points `[vs, fs]`: no blending, no culling (the building shader discards back faces
+/// itself), and the given depth state.
 fn pipeline(
     pass: &CustomPass<'_>,
     layout: &wgpu::PipelineLayout,
     module: &wgpu::ShaderModule,
-    vs: &str,
-    fs: &str,
+    [vs, fs]: [&str; 2],
+    depth_stencil: Option<wgpu::DepthStencilState>,
 ) -> wgpu::RenderPipeline {
     pass.device
         .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -188,7 +220,7 @@ fn pipeline(
                 targets: &[Some(pass.format().into())],
             }),
             primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: pass.depth_stencil(),
+            depth_stencil,
             multisample: pass.multisample(),
             multiview_mask: None,
             cache: None,
@@ -215,9 +247,23 @@ mod tests {
         .unwrap_or_else(|e| panic!("{}", e.emit_to_string(SHADER)));
     }
 
-    /// The Rust struct is exactly as large as the WGSL one (a 4x4 matrix and nine vec4s).
+    /// The Rust struct is exactly as large as the WGSL one, as naga lays it out.
     #[test]
     fn globals_match_wgsl_size() {
-        assert_eq!(std::mem::size_of::<Globals>(), 64 + 9 * 16);
+        use wgpu::naga;
+
+        let module = naga::front::wgsl::parse_str(SHADER).expect("shader parses");
+        let mut layouter = naga::proc::Layouter::default();
+        layouter.update(module.to_ctx()).expect("types lay out");
+        let (globals, _) = module
+            .types
+            .iter()
+            .find(|(_, ty)| ty.name.as_deref() == Some("Globals"))
+            .expect("the shader declares Globals");
+
+        assert_eq!(
+            layouter[globals].size as usize,
+            std::mem::size_of::<Globals>()
+        );
     }
 }

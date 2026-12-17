@@ -30,9 +30,20 @@ pub struct Settings {
     pub furniture: bool,
     /// Hang curtains and blinds behind some windows.
     pub curtains: bool,
-    /// Interior mapping on. Off, the back wall is drawn as a flat decal on the glass, which
-    /// is what the effect replaces.
-    pub interior_mapping: bool,
+    /// How the rooms behind the glass are drawn.
+    pub interior: Interior,
+    /// Residents switch their lamps on at dusk and off at bedtime, each room on its own
+    /// schedule, and shops light up during opening hours. Off, [`Self::lights_on`] alone
+    /// decides.
+    pub lights_follow_clock: bool,
+    /// A silhouette of a resident walks about in some lit rooms.
+    pub people: bool,
+    /// Surround the tower with a block of eight neighbours across the streets.
+    pub city: bool,
+    /// Shops with wide display windows on the ground floor of most buildings.
+    pub shops: bool,
+    /// Fraction of windows above the ground floor with a balcony, in `[0, 1]`.
+    pub balconies: f32,
     /// Outline the triangles of every face, to show the facades are flat quads.
     pub wireframe: bool,
     /// Picks a different set of rooms: wallpaper, layout, lamps. Any value.
@@ -59,6 +70,45 @@ pub enum WindowStyle {
     Arched,
     /// Altbau, with arched windows on the ground and top floors.
     Gruenderzeit,
+}
+
+/// How the rooms behind the glass are drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Interior {
+    /// No interior mapping: the back wall as a flat decal on the glass, which is what the
+    /// effect replaces.
+    Flat,
+    /// Every room ray-traced through the floor plan, doors and neighbouring rooms included.
+    #[default]
+    Traced,
+    /// Classic interior cubemaps: each room shows one of a few prebaked rooms, looked up by
+    /// direction from an atlas. Cheaper, but rooms no longer connect across windows.
+    Atlas,
+}
+
+impl Interior {
+    /// Every mode, in panel order.
+    pub const ALL: [Self; 3] = [Self::Flat, Self::Traced, Self::Atlas];
+
+    /// Label shown in the panel.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Flat => "Flat decal",
+            Self::Traced => "Traced",
+            Self::Atlas => "Cubemap atlas",
+        }
+    }
+
+    /// The mode's index for the shader (`mode.x` in `scene.wgsl`).
+    #[must_use]
+    pub fn shader_index(self) -> f32 {
+        match self {
+            Self::Flat => 0.0,
+            Self::Traced => 1.0,
+            Self::Atlas => 2.0,
+        }
+    }
 }
 
 impl WindowStyle {
@@ -114,7 +164,12 @@ impl Default for Settings {
             reflectivity: 0.6,
             furniture: true,
             curtains: true,
-            interior_mapping: true,
+            interior: Interior::default(),
+            lights_follow_clock: true,
+            people: true,
+            city: true,
+            shops: true,
+            balconies: 0.25,
             wireframe: false,
             seed: 7,
             columns_x: 7,
@@ -132,7 +187,7 @@ impl Settings {
         [
             cells(self.columns_x) * CELL_WIDTH * 0.5,
             cells(self.columns_z) * CELL_WIDTH * 0.5,
-            cells(self.floors) * CELL_HEIGHT,
+            ground_height(self.window_style, self.shops) + (cells(self.floors) - 1.0) * CELL_HEIGHT,
         ]
     }
 
@@ -160,6 +215,19 @@ impl Settings {
     }
 }
 
+/// Height of the ground storey of a building in `style`, in metres: taller under shops and
+/// in the historic styles, whose ground floors held shops and workshops.
+#[must_use]
+pub fn ground_height(style: WindowStyle, shops: bool) -> f32 {
+    if shops {
+        4.4
+    } else if style == WindowStyle::Modern {
+        CELL_HEIGHT
+    } else {
+        4.2
+    }
+}
+
 /// Whole minutes since midnight for a time of day in `[0, 1)`, wrapping at 24 h.
 fn clock_minutes(time_of_day: f32) -> u32 {
     let wrapped = time_of_day.rem_euclid(1.0);
@@ -174,7 +242,7 @@ fn clock_minutes(time_of_day: f32) -> u32 {
 }
 
 /// A cell count as a float, never below one.
-fn cells(n: u32) -> f32 {
+pub fn cells(n: u32) -> f32 {
     #[expect(
         clippy::cast_precision_loss,
         reason = "counts are tiny, far below 2^24"

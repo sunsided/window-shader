@@ -68,7 +68,7 @@ impl Capture {
 
         if self.debug {
             settings.wireframe = true;
-            settings.interior_mapping = false;
+            settings.interior = crate::settings::Interior::Flat;
         }
 
         camera.apply_preset(self.preset, settings.building_extent());

@@ -13,6 +13,7 @@
 
 mod camera;
 mod capture;
+mod city;
 mod panel;
 mod renderer;
 mod settings;
@@ -21,7 +22,8 @@ use game_toolkit::prelude::*;
 
 use crate::camera::OrbitCamera;
 use crate::capture::Capture;
-use crate::renderer::{Globals, Renderer};
+use crate::city::{Building, MAX_BUILDINGS};
+use crate::renderer::{BuildingGpu, Globals, Renderer};
 use crate::settings::{CELL_HEIGHT, CELL_WIDTH, DAY_SECONDS, Settings};
 
 /// The demo's state between frames.
@@ -83,6 +85,12 @@ impl Game for App {
         }
 
         let extent = self.settings.building_extent();
+        self.camera
+            .set_obstacles(city::layout(&self.settings).iter().skip(1).map(|b| {
+                let [x, z] = b.centre;
+                let [hw, hd] = b.half;
+                [x - hw, z - hd, x + hw, z + hd, b.height()]
+            }));
         if !self.ui.ctx.egui_wants_pointer_input() {
             self.camera.handle_input(&ctx.input, extent);
         }
@@ -96,8 +104,12 @@ impl Game for App {
     }
 
     fn render(&mut self, ctx: &mut Context, frame: &mut Frame) {
-        let globals = self.globals(&ctx.gfx.camera3d);
-        frame.custom(&mut ctx.gfx, |pass| self.renderer.draw(pass, &globals));
+        let city = city::layout(&self.settings);
+        let globals = self.globals(&ctx.gfx.camera3d, &city);
+        let count = u32::try_from(city.len()).expect("at most MAX_BUILDINGS buildings");
+        frame.custom(&mut ctx.gfx, |pass| {
+            self.renderer.draw(pass, &globals, count);
+        });
 
         let (settings, camera, fps) = (&mut self.settings, &mut self.camera, self.fps);
         let mut preset = None;
@@ -111,20 +123,25 @@ impl Game for App {
 }
 
 impl App {
-    /// The shader's uniforms for this frame, from the settings and the camera `cam`.
-    fn globals(&self, cam: &Camera3D) -> Globals {
+    /// The shader's uniforms for this frame, from the settings, the camera `cam` and the
+    /// buildings of `city`.
+    fn globals(&self, cam: &Camera3D, city: &[Building]) -> Globals {
         let s = &self.settings;
         let [forward, right, up] = self.camera.basis();
-        let [hw, hd, height] = s.building_extent();
         let tan_half = (cam.fov_y * 0.5).tan();
         let sun = s.sun_direction();
         let daylight = s.daylight();
         let flag = |on: bool| if on { 1.0 } else { 0.0 };
+        let mut buildings = [BuildingGpu::default(); MAX_BUILDINGS];
+        for (gpu, b) in buildings.iter_mut().zip(city) {
+            *gpu = building_gpu(b);
+        }
+
         #[expect(
             clippy::cast_precision_loss,
-            reason = "the seed only perturbs a hash; exactness does not matter"
+            reason = "at most MAX_BUILDINGS, exact in f32"
         )]
-        let seed = s.seed as f32;
+        let count = city.len().min(MAX_BUILDINGS) as f32;
 
         Globals {
             view_proj: cam.view_proj(),
@@ -133,8 +150,7 @@ impl App {
             cam_up: with_w(up, tan_half),
             cam_fwd: with_w(forward, 1.4 - 0.4 * daylight),
             sun: with_w(sun, daylight),
-            building: [hw, hd, height, s.open_plan],
-            cell: [CELL_WIDTH, CELL_HEIGHT, seed, s.lights_on],
+            cell: [CELL_WIDTH, CELL_HEIGHT, s.time_of_day, s.lights_on],
             look: [
                 s.reflectivity,
                 flag(s.furniture),
@@ -142,12 +158,30 @@ impl App {
                 flag(s.wireframe),
             ],
             mode: [
-                flag(s.interior_mapping),
+                s.interior.shader_index(),
                 s.doors,
-                s.window_style.shader_index(),
-                0.0,
+                count,
+                flag(s.lights_follow_clock),
             ],
+            extra: [flag(s.people), 0.0, 0.0, 0.0],
+            buildings,
         }
+    }
+}
+
+/// `b` laid out for the shader.
+fn building_gpu(b: &Building) -> BuildingGpu {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "the seed is masked to 24 bits, exact in f32; it only perturbs a hash"
+    )]
+    let seed = (b.seed & 0x00FF_FFFF) as f32;
+    let flag = |on: bool| if on { 1.0 } else { 0.0 };
+
+    BuildingGpu {
+        place: [b.centre[0], b.centre[1], b.half[0], b.half[1]],
+        shape: [b.height(), seed, b.style.shader_index(), b.open_plan],
+        floors: [b.ground, flag(b.shops), b.balconies, 0.0],
     }
 }
 

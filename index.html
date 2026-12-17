@@ -24,21 +24,40 @@
         }
 
         window.windowShaderBackend = webgl || !navigator.gpu ? "WebGL2" : "WebGPU";
-        if (webgl || !navigator.gpu) {
-          return;
+        const fatal = /device lost|panicked|uncaptured|validation error|unreachable|RuntimeError|context lost/i;
+        let failed = false;
+
+        // On WebGPU, switch to WebGL2 once. On WebGL2 there is nothing left to fall back
+        // to, so say so on the page instead of leaving it black.
+        function fail(text) {
+          if (failed || !fatal.test(text)) {
+            return;
+          }
+
+          failed = true;
+          if (window.windowShaderBackend === "WebGPU") {
+            localStorage.setItem(KEY, "1");
+            location.replace(location.pathname + "?webgl");
+            return;
+          }
+
+          const note = document.createElement("div");
+          note.id = "failure";
+          note.textContent = "The renderer stopped: " + text.slice(0, 300) +
+            ". Your browser may not support WebGPU or WebGL2 with float render targets.";
+          document.addEventListener("DOMContentLoaded", () => document.body.append(note));
+          if (document.body) {
+            document.body.append(note);
+          }
         }
 
         const original = console.error;
-        let switching = false;
         console.error = function (...args) {
           original.apply(console, args);
-          const text = args.map(String).join(" ");
-          if (!switching && /device lost|panicked|uncaptured|validation error/i.test(text)) {
-            switching = true;
-            localStorage.setItem(KEY, "1");
-            location.replace(location.pathname + "?webgl");
-          }
+          fail(args.map(String).join(" "));
         };
+        window.addEventListener("error", (e) => fail(String(e.message || e.error)));
+        window.addEventListener("unhandledrejection", (e) => fail(String(e.reason)));
       })();
     </script>
     <link data-trunk rel="rust" data-bin="window-shader" data-wasm-opt="z" />
@@ -51,6 +70,11 @@
         position: fixed; right: 16px; bottom: 14px; padding: 6px 12px; border-radius: 999px;
         background: #0e1018; color: #8c92a2; font: 12px/1.2 system-ui, sans-serif;
         text-decoration: none; border: 1px solid #3a4054;
+      }
+      #failure {
+        position: fixed; left: 50%; top: 40%; transform: translateX(-50%); max-width: 520px;
+        padding: 16px 20px; border-radius: 10px; background: #0e1018; color: #e6e8ee;
+        border: 1px solid #ffb85c; font: 14px/1.45 system-ui, sans-serif;
       }
       #backend:hover { color: #ffb85c; border-color: #ffb85c; }
     </style>
