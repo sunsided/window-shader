@@ -1206,20 +1206,34 @@ fn facade_albedo() -> vec3<f32> {
         vec3<f32>(0.62, 0.66, 0.70),
         vec3<f32>(0.74, 0.70, 0.60),
     );
-    return tones[pcg(seed() + 3u) % 5u] * 0.72;
+    // Gruenderzeit starts two tones further along, so it never shares Altbau's colour.
+    let ornate = select(0u, 2u, g.mode.z > 2.5);
+    return tones[(pcg(seed() + 3u) + ornate) % 5u] * 0.72;
 }
 
-// Old-town plaster: a string course at each storey line, rusticated ground floor, stucco
-// lintels over Altbau windows, and an archivolt with keystone around arched ones.
+// Old-town plaster: a string course at each storey line, stucco lintels over Altbau
+// windows, and an archivolt with keystone around arched ones. Gruenderzeit adds a
+// rusticated ground floor, pilasters between the bays and pediments over the windows of
+// the second (triangular) and third (segmental) storeys.
 fn plaster(local: vec2<f32>, f: vec2<f32>, n: vec3<f32>, s: Shape) -> vec3<f32> {
     let base = facade_albedo();
     let light = base * 1.15;
     var albedo = base * (0.95 + 0.05 * hash2f(local * 31.0));
     let cx = (s.lo.x + s.hi.x) * 0.5;
+    let ornate = g.mode.z > 2.5;
+    let storey = i32(floor(local.y / g.cell.y));
 
-    // Rustication: horizontal grooves on the ground floor.
-    if local.y < g.cell.y && fract(f.y / 0.4) < 0.06 {
+    if ornate && storey == 0 && fract(f.y / 0.4) < 0.06 {
+        // Rustication: horizontal grooves on the ground floor.
         albedo *= 0.75;
+    }
+
+    if ornate && storey > 0 {
+        // Pilasters: raised strips at the bay edges, with a shadowed flank.
+        let edge = min(f.x, g.cell.x - f.x);
+        if edge < 0.24 {
+            albedo = select(light, base * 0.6, edge > 0.2);
+        }
     }
 
     // String course: a ledge at the storey line, shadowed underneath.
@@ -1242,10 +1256,24 @@ fn plaster(local: vec2<f32>, f: vec2<f32>, n: vec3<f32>, s: Shape) -> vec3<f32> 
             albedo = light * 1.05;
         }
     } else {
-        // Lintel: a cornice over the window with a shadow line under it.
+        // Lintel: a cornice over the window with a shadow line under it, crowned by a
+        // pediment on the Gruenderzeit second and third storeys.
         let over = f.y - s.hi.y;
-        if abs(f.x - cx) < (s.hi.x - s.lo.x) * 0.5 + 0.16 && over > 0.04 && over < 0.26 {
+        let half = (s.hi.x - s.lo.x) * 0.5 + 0.16;
+        let across = abs(f.x - cx) / half;
+        var crown = 0.26;
+        if ornate && storey == 1 {
+            crown = 0.12 + 0.3 * (1.0 - across);
+        } else if ornate && storey == 2 {
+            crown = 0.12 + 0.2 * sqrt(max(1.0 - across * across, 0.0));
+        }
+
+        if across < 1.0 && over > 0.04 && over < crown {
             albedo = select(light, base * 0.55, over < 0.07);
+            if over > 0.12 && over < crown - 0.05 {
+                // Recessed tympanum inside the pediment.
+                albedo = base * 0.92;
+            }
         }
     }
 
