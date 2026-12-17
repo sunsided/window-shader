@@ -6,10 +6,10 @@ use crate::camera::{OrbitCamera, Preset};
 use crate::settings::{Interior, Settings, WindowStyle};
 
 /// Frame on which the screenshot is requested; earlier frames let the pipelines warm up.
-const SHOT_FRAME: u32 = 5;
+const SHOT_FRAME: u32 = 40;
 
 /// Frame on which the app quits, after the screenshot frame was presented.
-const QUIT_FRAME: u32 = 9;
+const QUIT_FRAME: u32 = 44;
 
 /// A one-shot screenshot run configured from the environment.
 #[derive(Debug)]

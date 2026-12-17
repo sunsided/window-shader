@@ -82,7 +82,7 @@ pub fn layout(s: &Settings) -> Vec<Building> {
                 continue;
             }
 
-            let style = WindowStyle::ALL[rng.range(0, 3) as usize];
+            let style = WindowStyle::ALL[rng.range(0, 4) as usize];
             let shops = s.shops && rng.range(0, 2) != 0;
             out.push(Building {
                 centre: [offset(column, &columns), offset(row, &rows)],

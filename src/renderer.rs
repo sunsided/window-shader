@@ -10,13 +10,14 @@
 //!     B --> T
 //! ```
 
-mod atlas;
+mod brick;
+mod textures;
 
 use game_toolkit::prelude::{CustomPass, wgpu};
 
 use crate::city::MAX_BUILDINGS;
 
-use self::atlas::Atlas;
+use self::textures::Textures;
 
 /// The shader for both passes.
 pub const SHADER: &str = include_str!("scene.wgsl");
@@ -105,16 +106,17 @@ pub struct Renderer {
     layout: wgpu::BindGroupLayout,
     /// Binds [`Self::uniforms`] at group 0, binding 0.
     bind_group: wgpu::BindGroup,
-    /// Baked rooms for the atlas interior mode, bound at group 1.
-    atlas: Atlas,
+    /// Baked rooms for the atlas interior mode and the brick material, bound at group 1.
+    textures: Textures,
     /// Built on the first draw, when the target's format is known; rebuilt if it changes.
     pipelines: Option<Pipelines>,
 }
 
 impl Renderer {
-    /// Allocate the uniform buffer and its bind group on `device`.
+    /// Allocate the uniform buffer, the textures and their bind groups on `device`, uploading
+    /// through `queue`.
     #[must_use]
-    pub fn new(device: &wgpu::Device) -> Self {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("window-shader.globals"),
             size: std::mem::size_of::<Globals>() as u64,
@@ -147,7 +149,7 @@ impl Renderer {
             uniforms,
             layout,
             bind_group,
-            atlas: Atlas::new(device),
+            textures: Textures::new(device, queue),
             pipelines: None,
         }
     }
@@ -162,13 +164,13 @@ impl Renderer {
         };
 
         if scene.bake_atlas {
-            self.atlas
+            self.textures
                 .bake(pass.encoder, &pipelines.bake, &self.bind_group);
         }
 
         let mut rp = pass.begin_render_pass("window-shader.scene");
         rp.set_bind_group(0, &self.bind_group, &[]);
-        rp.set_bind_group(1, &self.atlas.bind_group, &[]);
+        rp.set_bind_group(1, &self.textures.bind_group, &[]);
         rp.set_pipeline(&pipelines.sky);
         rp.draw(0..3, 0..1);
         rp.set_pipeline(&pipelines.building);
@@ -200,7 +202,7 @@ impl Renderer {
             .device
             .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("window-shader.scene"),
-                bind_group_layouts: &[Some(&self.layout), Some(&self.atlas.layout)],
+                bind_group_layouts: &[Some(&self.layout), Some(&self.textures.layout)],
                 immediate_size: 0,
             });
         let bake_layout = pass
@@ -225,7 +227,7 @@ impl Renderer {
                 depth_test(pass),
             ),
             balcony: build("vs_balcony", "fs_balcony", None, depth_test(pass)),
-            bake: atlas::bake_pipeline(pass.device, &bake_layout, &module),
+            bake: textures::bake_pipeline(pass.device, &bake_layout, &module),
         });
     }
 }

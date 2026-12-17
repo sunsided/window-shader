@@ -96,6 +96,17 @@ fn set_building(i: u32) {
 @group(1) @binding(0) var atlas: texture_2d<f32>;
 @group(1) @binding(1) var atlas_sampler: sampler;
 
+// Brick facade material (style 4), repeating every BRICK_TILE metres.
+@group(1) @binding(2) var bricks: texture_2d<f32>;
+@group(1) @binding(3) var brick_sampler: sampler;
+
+const BRICK_TILE: f32 = 2.43;
+
+// Screen-space derivatives of the fragment's position in the building's frame, taken while
+// control flow is uniform so textures can be filtered from deep inside the shading.
+var<private> DPDX: vec3<f32>;
+var<private> DPDY: vec3<f32>;
+
 const ATLAS_ROOMS: u32 = 16u;
 const ATLAS_TILE: f32 = 128.0;
 const ATLAS_SCALE: f32 = 4.0;
@@ -989,6 +1000,11 @@ fn is_shop(storey: i32) -> bool {
 // The window shape of `storey`.
 fn window_shape(storey: i32) -> Shape {
     var st = style();
+    if st == 4u {
+        // Brick buildings take Altbau windows.
+        st = 1u;
+    }
+
     if st == 3u {
         st = select(1u, 2u, storey == 0 || storey == storeys() - 1);
     }
@@ -1523,6 +1539,10 @@ fn facade_albedo() -> vec3<f32> {
         return vec3<f32>(0.52, 0.50, 0.47);
     }
 
+    if style() == 4u {
+        return vec3<f32>(0.50, 0.25, 0.16);
+    }
+
     let tones = array<vec3<f32>, 5>(
         vec3<f32>(0.80, 0.72, 0.58),
         vec3<f32>(0.78, 0.62, 0.40),
@@ -1603,6 +1623,29 @@ fn plaster(local: vec2<f32>, f: vec2<f32>, n: vec3<f32>, s: Shape) -> vec3<f32> 
 
     let uplight = vec3<f32>(1.0, 0.6, 0.3) * 0.06 * exp(-local.y * 0.12) * (1.0 - daylight());
     return albedo * (sun_light(n) + sky_ambient() * 0.75 + uplight);
+}
+
+// Exposed brick from the texture, with a soldier course (bricks on end) over each window and a
+// darker plinth on the ground floor.
+fn brick(local: vec2<f32>, fl: vec2<f32>, f: Face, s: Shape) -> vec3<f32> {
+    let uv = local / BRICK_TILE;
+    let ddx = vec2<f32>(dot(DPDX, f.tangent), dot(DPDX, f.bitangent)) / BRICK_TILE;
+    let ddy = vec2<f32>(dot(DPDY, f.tangent), dot(DPDY, f.bitangent)) / BRICK_TILE;
+    var albedo = textureSampleGrad(bricks, brick_sampler, uv, ddx, ddy).rgb;
+
+    let cx = (s.lo.x + s.hi.x) * 0.5;
+    let over = fl.y - s.hi.y;
+    if abs(fl.x - cx) < (s.hi.x - s.lo.x) * 0.5 + 0.1 && over > 0.0 && over < 0.25 {
+        let joint = fract((fl.x - cx) / 0.085) < 0.14 || over > 0.23;
+        albedo = select(vec3<f32>(0.42, 0.19, 0.12) * (0.9 + 0.2 * hash2f(vec2<f32>(floor((fl.x - cx) / 0.085), local.y))), vec3<f32>(0.55), joint);
+    }
+
+    if local.y < 0.6 {
+        albedo *= 0.6;
+    }
+
+    let uplight = vec3<f32>(1.0, 0.6, 0.3) * 0.06 * exp(-local.y * 0.12) * (1.0 - daylight());
+    return albedo * (sun_light(f.normal) + sky_ambient() * 0.75 + uplight);
 }
 
 // Precast concrete panels with seams at the storey lines.
@@ -1776,6 +1819,10 @@ fn facade(world: vec3<f32>, f: Face) -> vec3<f32> {
         return concrete(local, fl, f.normal);
     }
 
+    if style() == 4u {
+        return brick(local, fl, f, shape);
+    }
+
     return plaster(local, fl, f.normal, shape);
 }
 
@@ -1804,6 +1851,8 @@ fn fs_building(in: BuildingOut) -> @location(0) vec4<f32> {
     // pipeline (every quad winds counter-clockwise seen from outside).
     let edge = quad_edges(p, f);
     let edge_px = edge / max(fwidth(edge), 1e-4);
+    DPDX = dpdx(p);
+    DPDY = dpdy(p);
 
     var col: vec3<f32>;
     if in.face < 4u {

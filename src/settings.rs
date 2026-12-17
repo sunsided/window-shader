@@ -70,6 +70,8 @@ pub enum WindowStyle {
     Arched,
     /// Altbau, with arched windows on the ground and top floors.
     Gruenderzeit,
+    /// Exposed brick (a generated texture) with soldier-course lintels over Altbau windows.
+    Brick,
 }
 
 /// How the rooms behind the glass are drawn.
@@ -123,7 +125,13 @@ impl Interior {
 
 impl WindowStyle {
     /// Every style, in panel order.
-    pub const ALL: [Self; 4] = [Self::Modern, Self::Altbau, Self::Arched, Self::Gruenderzeit];
+    pub const ALL: [Self; 5] = [
+        Self::Modern,
+        Self::Altbau,
+        Self::Arched,
+        Self::Gruenderzeit,
+        Self::Brick,
+    ];
 
     /// Label shown in the panel.
     #[must_use]
@@ -133,6 +141,7 @@ impl WindowStyle {
             Self::Altbau => "Altbau",
             Self::Arched => "Arched",
             Self::Gruenderzeit => "Gründerzeit",
+            Self::Brick => "Brick",
         }
     }
 
@@ -156,6 +165,7 @@ impl WindowStyle {
             Self::Altbau => 1.0,
             Self::Arched => 2.0,
             Self::Gruenderzeit => 3.0,
+            Self::Brick => 4.0,
         }
     }
 }

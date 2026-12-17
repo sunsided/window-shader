@@ -57,7 +57,7 @@ impl Game for App {
 
         Ok(Self {
             ui,
-            renderer: Renderer::new(ctx.gfx.device()),
+            renderer: Renderer::new(ctx.gfx.device(), ctx.gfx.queue()),
             camera,
             settings,
             elapsed: 0.0,
