@@ -5,12 +5,41 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>window-shader · interior mapping</title>
     <meta name="description" content="Interior mapping in WGSL: flat facades that show furnished rooms from every angle." />
-    <!-- ?webgl forces the WebGL2 fallback: hide WebGPU before wgpu looks for it. For
-         browsers whose WebGPU is present but broken. -->
+    <!-- Backend choice. ?webgl (or a remembered earlier failure) hides WebGPU before wgpu
+         looks for it, so the toolkit uses WebGL2. Some browser/driver combinations offer
+         WebGPU but lose the device on the first frame and leave the canvas black; the
+         toolkit then logs "device lost" (or the wasm panics), and this page reloads once
+         with WebGL2 and remembers it. ?webgpu forgets the remembered choice. -->
     <script>
-      if (new URLSearchParams(location.search).has("webgl")) {
-        Object.defineProperty(navigator, "gpu", { value: undefined });
-      }
+      (function () {
+        const KEY = "window-shader-webgl";
+        const params = new URLSearchParams(location.search);
+        if (params.has("webgpu")) {
+          localStorage.removeItem(KEY);
+        }
+
+        const webgl = params.has("webgl") || localStorage.getItem(KEY) === "1";
+        if (webgl) {
+          Object.defineProperty(navigator, "gpu", { value: undefined });
+        }
+
+        window.windowShaderBackend = webgl || !navigator.gpu ? "WebGL2" : "WebGPU";
+        if (webgl || !navigator.gpu) {
+          return;
+        }
+
+        const original = console.error;
+        let switching = false;
+        console.error = function (...args) {
+          original.apply(console, args);
+          const text = args.map(String).join(" ");
+          if (!switching && /device lost|panicked|uncaptured|validation error/i.test(text)) {
+            switching = true;
+            localStorage.setItem(KEY, "1");
+            location.replace(location.pathname + "?webgl");
+          }
+        };
+      })();
     </script>
     <link data-trunk rel="rust" data-bin="window-shader" data-wasm-opt="z" />
     <style>
@@ -18,9 +47,25 @@
       /* Fill the window; the toolkit renders at this CSS size times devicePixelRatio.
          touch-action: none hands touches to the demo instead of scrolling the page. */
       canvas { display: block; width: 100vw; height: 100vh; outline: none; touch-action: none; }
+      #backend {
+        position: fixed; right: 16px; bottom: 14px; padding: 6px 12px; border-radius: 999px;
+        background: #0e1018; color: #8c92a2; font: 12px/1.2 system-ui, sans-serif;
+        text-decoration: none; border: 1px solid #3a4054;
+      }
+      #backend:hover { color: #ffb85c; border-color: #ffb85c; }
     </style>
   </head>
   <body>
     <canvas id="window-shader" tabindex="0"></canvas>
+    <!-- Manual switch, for a black screen the automatic fallback did not catch. -->
+    <a id="backend" href="?webgl"></a>
+    <script>
+      (function () {
+        const link = document.getElementById("backend");
+        const webgl = window.windowShaderBackend === "WebGL2";
+        link.textContent = webgl ? "WebGL2 · try WebGPU" : "WebGPU · use WebGL2";
+        link.href = webgl ? "?webgpu" : "?webgl";
+      })();
+    </script>
   </body>
 </html>
