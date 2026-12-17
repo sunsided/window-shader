@@ -1793,3 +1793,163 @@ fn fs_building(in: BuildingOut) -> @location(0) vec4<f32> {
 
     return vec4<f32>(out, 1.0);
 }
+
+// Balconies
+//
+// Real geometry, unlike everything behind the glass: a concrete slab with a railing on three
+// sides in front of some windows. Each building instance walks a fixed grid of
+// BALCONY_COLUMNS x BALCONY_STOREYS cells on each of its four facades and collapses the cells
+// without a balcony to nothing. Balconies stack in columns, as on real buildings.
+
+const BALCONY_COLUMNS: u32 = 16u;
+const BALCONY_STOREYS: u32 = 30u;
+// Parts per balcony: six slab faces, then the front, left and right railing.
+const BALCONY_PARTS: u32 = 9u;
+const BALCONY_DEPTH: f32 = 1.2;
+const SLAB: f32 = 0.18;
+const RAIL: f32 = 1.0;
+
+struct BalconyOut {
+    @builtin(position) clip: vec4<f32>,
+    // Position in the building's frame.
+    @location(0) local: vec3<f32>,
+    // Outward normal of the part (railings: the facade side flips in the fragment shader).
+    @location(1) @interpolate(flat) normal: vec3<f32>,
+    // Along the railing and up from the slab, metres; unused on the slab.
+    @location(2) uv: vec2<f32>,
+    @location(3) @interpolate(flat) part: u32,
+    @location(4) @interpolate(flat) building: u32,
+}
+
+// Whether window column `col` of facade `fi`, storey `storey`, has a balcony.
+fn has_balcony(fi: u32, col: i32, storey: i32) -> bool {
+    let columns = i32(round(face(fi).size.x / g.cell.x));
+    if storey < 1 || storey >= storeys() || col >= columns {
+        return false;
+    }
+
+    let stack = hash3(col, i32(fi), seed() + 911u);
+    return rnd(stack, 0u) < B.floors.z && rnd(hash3(col, storey, stack), 1u) < 0.85;
+}
+
+// Corner `k` (0..5, two triangles) of face `j` (0..5: -x, +x, -y, +y, -z, +z) of the unit
+// cube, wound counter-clockwise seen from outside.
+fn cube_corner(j: u32, k: u32) -> vec3<f32> {
+    let quad = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0),
+    );
+    let c = quad[k];
+    let hi = (j & 1u) == 1u;
+    let w = select(0.0, 1.0, hi);
+    // Swap the in-plane axes on the low faces so both faces of a pair wind outwards.
+    let a = select(c.yx, c, hi);
+    switch j / 2u {
+        case 0u: { return vec3<f32>(w, a.x, a.y); }
+        case 1u: { return vec3<f32>(a.y, w, a.x); }
+        default: { return vec3<f32>(a.x, a.y, w); }
+    }
+}
+
+fn cube_normal(j: u32) -> vec3<f32> {
+    var n = vec3<f32>(0.0);
+    n[j / 2u] = select(-1.0, 1.0, (j & 1u) == 1u);
+    return n;
+}
+
+@vertex
+fn vs_balcony(@builtin(vertex_index) vi: u32, @builtin(instance_index) bi: u32) -> BalconyOut {
+    B = g.buildings[min(bi, 8u)];
+    var out: BalconyOut;
+    out.building = bi;
+    out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+
+    let k = vi % 6u;
+    let part = (vi / 6u) % BALCONY_PARTS;
+    let cell = vi / (6u * BALCONY_PARTS);
+    let col = i32(cell % BALCONY_COLUMNS);
+    let storey = i32((cell / BALCONY_COLUMNS) % BALCONY_STOREYS);
+    let fi = cell / (BALCONY_COLUMNS * BALCONY_STOREYS);
+    if fi >= 4u || !has_balcony(fi, col, storey) {
+        return out;
+    }
+
+    // Balcony frame: x along the facade, y up, z out of the wall.
+    let f = face(fi);
+    let x0 = f32(col) * g.cell.x + 0.15;
+    let width = g.cell.x - 0.3;
+    let base = storey_base(storey);
+    var q: vec3<f32>;
+    var n: vec3<f32>;
+    if part < 6u {
+        let c = cube_corner(part, k);
+        q = vec3<f32>(x0 + c.x * width, base - SLAB + c.y * SLAB, c.z * BALCONY_DEPTH);
+        n = cube_normal(part);
+        out.uv = vec2<f32>(0.0);
+    } else {
+        let quad = array<vec2<f32>, 6>(
+            vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
+            vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0),
+        );
+        let c = quad[k];
+        let y = base + c.y * RAIL;
+        switch part {
+            case 6u: {
+                q = vec3<f32>(x0 + c.x * width, y, BALCONY_DEPTH);
+                n = vec3<f32>(0.0, 0.0, 1.0);
+                out.uv = vec2<f32>(c.x * width, c.y * RAIL);
+            }
+            case 7u: {
+                q = vec3<f32>(x0, y, c.x * BALCONY_DEPTH);
+                n = vec3<f32>(-1.0, 0.0, 0.0);
+                out.uv = vec2<f32>(c.x * BALCONY_DEPTH, c.y * RAIL);
+            }
+            default: {
+                q = vec3<f32>(x0 + width, y, c.x * BALCONY_DEPTH);
+                n = vec3<f32>(1.0, 0.0, 0.0);
+                out.uv = vec2<f32>(c.x * BALCONY_DEPTH, c.y * RAIL);
+            }
+        }
+    }
+
+    let local = f.origin + f.tangent * q.x + f.bitangent * q.y + f.normal * q.z;
+    out.local = local;
+    out.normal = f.tangent * n.x + f.bitangent * n.y + f.normal * n.z;
+    out.part = part;
+    out.clip = g.view_proj * vec4<f32>(local + origin(), 1.0);
+    return out;
+}
+
+@fragment
+fn fs_balcony(in: BalconyOut) -> @location(0) vec4<f32> {
+    B = g.buildings[min(in.building, 8u)];
+    let to = in.local - eye();
+    var n = in.normal;
+    var albedo: vec3<f32>;
+    if in.part < 6u {
+        albedo = select(facade_albedo(), vec3<f32>(0.55, 0.54, 0.52), style() == 0u) * 0.9;
+    } else {
+        // Railings are see-through on both sides; light the side facing the eye.
+        n = select(n, -n, dot(n, to) > 0.0);
+        if style() == 0u {
+            // Modern: a solid parapet panel.
+            albedo = vec3<f32>(0.50, 0.49, 0.47);
+        } else {
+            // Wrought iron: top and bottom rails, bars, and a band of rings.
+            let rails = in.uv.y > RAIL - 0.06 || (in.uv.y > 0.06 && in.uv.y < 0.1);
+            let bars = fract(in.uv.x / 0.12) < 0.2;
+            let ring = abs(length(vec2<f32>(fract(in.uv.x / 0.24) - 0.5, (in.uv.y - 0.8) / 0.24)) - 0.35) < 0.06;
+            if !(rails || bars || ring) || in.uv.y < 0.06 {
+                discard;
+            }
+
+            albedo = vec3<f32>(0.06, 0.06, 0.07);
+        }
+    }
+
+    let underside = select(1.0, 0.6, n.y < -0.5);
+    let uplight = vec3<f32>(1.0, 0.6, 0.3) * 0.06 * exp(-in.local.y * 0.12) * (1.0 - daylight());
+    var col = albedo * (sun_light(n) + sky_ambient() * 0.75 * underside + uplight);
+    col = fog(col, normalize(to), length(to));
+    return vec4<f32>(tonemap(col), 1.0);
+}

@@ -108,7 +108,8 @@ impl Game for App {
         let globals = self.globals(&ctx.gfx.camera3d, &city);
         let count = u32::try_from(city.len()).expect("at most MAX_BUILDINGS buildings");
         frame.custom(&mut ctx.gfx, |pass| {
-            self.renderer.draw(pass, &globals, count);
+            self.renderer
+                .draw(pass, &globals, count, self.settings.balconies > 0.0);
         });
 
         let (settings, camera, fps) = (&mut self.settings, &mut self.camera, self.fps);

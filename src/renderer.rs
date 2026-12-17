@@ -20,6 +20,10 @@ pub const SHADER: &str = include_str!("scene.wgsl");
 /// Vertices of the building pass: five quads (four facades and the roof), six vertices each.
 const BUILDING_VERTICES: u32 = 30;
 
+/// Vertices of the balcony pass per building: four facades of 16 x 30 cells, nine quads per
+/// cell (slab box and three railings), six vertices each. Cells without a balcony collapse.
+const BALCONY_VERTICES: u32 = 4 * 16 * 30 * 9 * 6;
+
 /// The shader's `Globals` uniform, laid out to match WGSL (only 16-byte vectors, so no
 /// padding surprises). See `scene.wgsl` for what each component means.
 #[repr(C)]
@@ -70,8 +74,10 @@ struct Pipelines {
     samples: u32,
     /// Sky and ground, a fullscreen triangle.
     sky: wgpu::RenderPipeline,
-    /// The tower's flat quads with interior mapping.
+    /// The buildings' flat quads with interior mapping.
     building: wgpu::RenderPipeline,
+    /// Balcony slabs and railings, real geometry in front of the facades.
+    balcony: wgpu::RenderPipeline,
 }
 
 /// Draws the scene. Create once, then [`Renderer::draw`] each frame.
@@ -127,8 +133,14 @@ impl Renderer {
     }
 
     /// Upload `globals` and draw sky, ground and the first `buildings` buildings over the
-    /// whole target.
-    pub fn draw(&mut self, pass: &mut CustomPass<'_>, globals: &Globals, buildings: u32) {
+    /// whole target, with their balconies when `balconies` is set.
+    pub fn draw(
+        &mut self,
+        pass: &mut CustomPass<'_>,
+        globals: &Globals,
+        buildings: u32,
+        balconies: bool,
+    ) {
         pass.queue
             .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(globals));
         self.ensure_pipelines(pass);
@@ -142,6 +154,10 @@ impl Renderer {
         rp.draw(0..3, 0..1);
         rp.set_pipeline(&pipelines.building);
         rp.draw(0..BUILDING_VERTICES, 0..buildings);
+        if balconies {
+            rp.set_pipeline(&pipelines.balcony);
+            rp.draw(0..BALCONY_VERTICES, 0..buildings);
+        }
     }
 
     /// Build the pipelines for the pass's target unless they already match it.
@@ -182,6 +198,7 @@ impl Renderer {
                 Some(wgpu::Face::Back),
                 depth_test(pass),
             ),
+            balcony: build("vs_balcony", "fs_balcony", None, depth_test(pass)),
         });
     }
 }
