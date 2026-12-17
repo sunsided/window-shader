@@ -10,9 +10,13 @@
 //!     B --> T
 //! ```
 
+mod atlas;
+
 use game_toolkit::prelude::{CustomPass, wgpu};
 
 use crate::city::MAX_BUILDINGS;
+
+use self::atlas::Atlas;
 
 /// The shader for both passes.
 pub const SHADER: &str = include_str!("scene.wgsl");
@@ -78,6 +82,19 @@ struct Pipelines {
     building: wgpu::RenderPipeline,
     /// Balcony slabs and railings, real geometry in front of the facades.
     balcony: wgpu::RenderPipeline,
+    /// Bakes the cubemap atlas.
+    bake: wgpu::RenderPipeline,
+}
+
+/// What [`Renderer::draw`] draws besides sky and ground.
+#[derive(Clone, Copy, Debug)]
+pub struct Scene {
+    /// How many of the [`Globals::buildings`] to draw.
+    pub buildings: u32,
+    /// Draw the balconies.
+    pub balconies: bool,
+    /// Rebake the cubemap atlas first (interior mode 2 samples it).
+    pub bake_atlas: bool,
 }
 
 /// Draws the scene. Create once, then [`Renderer::draw`] each frame.
@@ -88,6 +105,8 @@ pub struct Renderer {
     layout: wgpu::BindGroupLayout,
     /// Binds [`Self::uniforms`] at group 0, binding 0.
     bind_group: wgpu::BindGroup,
+    /// Baked rooms for the atlas interior mode, bound at group 1.
+    atlas: Atlas,
     /// Built on the first draw, when the target's format is known; rebuilt if it changes.
     pipelines: Option<Pipelines>,
 }
@@ -128,19 +147,13 @@ impl Renderer {
             uniforms,
             layout,
             bind_group,
+            atlas: Atlas::new(device),
             pipelines: None,
         }
     }
 
-    /// Upload `globals` and draw sky, ground and the first `buildings` buildings over the
-    /// whole target, with their balconies when `balconies` is set.
-    pub fn draw(
-        &mut self,
-        pass: &mut CustomPass<'_>,
-        globals: &Globals,
-        buildings: u32,
-        balconies: bool,
-    ) {
+    /// Upload `globals` and draw sky, ground and `scene` over the whole target.
+    pub fn draw(&mut self, pass: &mut CustomPass<'_>, globals: &Globals, scene: Scene) {
         pass.queue
             .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(globals));
         self.ensure_pipelines(pass);
@@ -148,15 +161,21 @@ impl Renderer {
             return;
         };
 
+        if scene.bake_atlas {
+            self.atlas
+                .bake(pass.encoder, &pipelines.bake, &self.bind_group);
+        }
+
         let mut rp = pass.begin_render_pass("window-shader.scene");
         rp.set_bind_group(0, &self.bind_group, &[]);
+        rp.set_bind_group(1, &self.atlas.bind_group, &[]);
         rp.set_pipeline(&pipelines.sky);
         rp.draw(0..3, 0..1);
         rp.set_pipeline(&pipelines.building);
-        rp.draw(0..BUILDING_VERTICES, 0..buildings);
-        if balconies {
+        rp.draw(0..BUILDING_VERTICES, 0..scene.buildings);
+        if scene.balconies {
             rp.set_pipeline(&pipelines.balcony);
-            rp.draw(0..BALCONY_VERTICES, 0..buildings);
+            rp.draw(0..BALCONY_VERTICES, 0..scene.buildings);
         }
     }
 
@@ -181,6 +200,13 @@ impl Renderer {
             .device
             .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("window-shader.scene"),
+                bind_group_layouts: &[Some(&self.layout), Some(&self.atlas.layout)],
+                immediate_size: 0,
+            });
+        let bake_layout = pass
+            .device
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("window-shader.bake"),
                 bind_group_layouts: &[Some(&self.layout)],
                 immediate_size: 0,
             });
@@ -199,6 +225,7 @@ impl Renderer {
                 depth_test(pass),
             ),
             balcony: build("vs_balcony", "fs_balcony", None, depth_test(pass)),
+            bake: atlas::bake_pipeline(pass.device, &bake_layout, &module),
         });
     }
 }

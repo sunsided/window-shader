@@ -73,10 +73,33 @@ fn origin() -> vec3<f32> {
     return vec3<f32>(B.place.x, 0.0, B.place.y);
 }
 
-// The eye in the building's frame.
+// The viewer in the building's frame: the camera, or the centre of the room being baked into
+// the atlas. Set by each entry point that needs it (`set_building`, `fs_bake`).
+var<private> EYE: vec3<f32>;
+
 fn eye() -> vec3<f32> {
-    return g.eye.xyz - origin();
+    return EYE;
 }
+
+// True while baking the atlas, whose rooms leave out the residents: a cubemap seen from the
+// room's centre would flatten anyone near it into a giant on the wall.
+var<private> BAKING: bool;
+
+// Make building `i` the one being drawn, seen from the camera.
+fn set_building(i: u32) {
+    B = g.buildings[min(i, 8u)];
+    EYE = g.eye.xyz - origin();
+}
+
+// Cubemap atlas (interior mode 2): ATLAS_ROOMS baked rooms in rows, six cube faces of
+// ATLAS_TILE texels each across; colours stored divided by ATLAS_SCALE.
+@group(1) @binding(0) var atlas: texture_2d<f32>;
+@group(1) @binding(1) var atlas_sampler: sampler;
+
+const ATLAS_ROOMS: u32 = 16u;
+const ATLAS_TILE: f32 = 128.0;
+const ATLAS_SCALE: f32 = 4.0;
+
 const PI: f32 = 3.14159265;
 
 // Glass sits this far behind the facade plane; the window reveal (jamb) fills the gap.
@@ -298,7 +321,7 @@ struct BuildingOut {
 
 @vertex
 fn vs_building(@builtin(vertex_index) i: u32, @builtin(instance_index) bi: u32) -> BuildingOut {
-    B = g.buildings[min(bi, 8u)];
+    set_building(bi);
     let corners = array<vec2<f32>, 6>(
         vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
         vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0),
@@ -805,7 +828,7 @@ struct Person {
 
 fn person(h: u32, kind: u32, size: vec3<f32>, lit: bool) -> Person {
     var pe: Person;
-    pe.present = g.extra.x > 0.5 && lit && rnd(h, 110u) < 0.55 && size.x > 1.6;
+    pe.present = !BAKING && g.extra.x > 0.5 && lit && rnd(h, 110u) < 0.55 && size.x > 1.6;
     let lo = 0.5;
     let hi = size.x - 0.5;
     let z = mix(1.0, max(size.z - 1.4, 1.2), rnd(h, 111u));
@@ -1669,7 +1692,13 @@ fn window(world: vec3<f32>, f: Face, cell: vec2<f32>, fl: vec2<f32>, h: u32, s: 
     let glass_pos = world + rd_w * (INSET / rd.z);
     let storey = i32(cell.y);
     let start = grid_cell(glass_pos - f.normal * 0.05);
-    let interior_col = interior(glass_pos, rd_w, start, storey);
+    var interior_col: vec3<f32>;
+    if g.mode.x > 1.5 {
+        interior_col = atlas_room(g_pos, rd, storey, h);
+    } else {
+        interior_col = interior(glass_pos, rd_w, start, storey);
+    }
+
     let room_hash = room_at(start, storey).h;
     var drape = drapes(vec3<f32>(g_pos.xy, 0.0), rd, h, room_hash, vec3<f32>(g.cell.x, storey_height(storey), 1.0));
     if is_shop(storey) {
@@ -1768,7 +1797,7 @@ fn quad_edges(world: vec3<f32>, f: Face) -> f32 {
 
 @fragment
 fn fs_building(in: BuildingOut) -> @location(0) vec4<f32> {
-    B = g.buildings[min(in.building, 8u)];
+    set_building(in.building);
     let f = face(in.face);
     let p = in.local;
     // Derivatives first, while control flow is still uniform. Back faces are culled by the
@@ -1859,7 +1888,7 @@ fn cube_normal(j: u32) -> vec3<f32> {
 
 @vertex
 fn vs_balcony(@builtin(vertex_index) vi: u32, @builtin(instance_index) bi: u32) -> BalconyOut {
-    B = g.buildings[min(bi, 8u)];
+    set_building(bi);
     var out: BalconyOut;
     out.building = bi;
     out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
@@ -1922,7 +1951,7 @@ fn vs_balcony(@builtin(vertex_index) vi: u32, @builtin(instance_index) bi: u32) 
 
 @fragment
 fn fs_balcony(in: BalconyOut) -> @location(0) vec4<f32> {
-    B = g.buildings[min(in.building, 8u)];
+    set_building(in.building);
     let to = in.local - eye();
     var n = in.normal;
     var albedo: vec3<f32>;
@@ -1952,4 +1981,99 @@ fn fs_balcony(in: BalconyOut) -> @location(0) vec4<f32> {
     var col = albedo * (sun_light(n) + sky_ambient() * 0.75 * underside + uplight);
     col = fog(col, normalize(to), length(to));
     return vec4<f32>(tonemap(col), 1.0);
+}
+
+// Cubemap atlas
+//
+// The classic interior-mapping shortcut, for comparison: every window looks into its own box
+// one cell deep and shows one of ATLAS_ROOMS rooms, baked each frame into a cube-face atlas by
+// tracing a single room from its centre (fs_bake). Rooms no longer connect through doors or
+// across corners, which is what the traced mode fixes.
+
+// Direction through texel `uv` (in [-1, 1]^2) of cube face `j` (0..5: -x, +x, -y, +y, -z, +z).
+fn cube_dir(j: u32, uv: vec2<f32>) -> vec3<f32> {
+    let s = select(-1.0, 1.0, (j & 1u) == 1u);
+    switch j / 2u {
+        case 0u: { return vec3<f32>(s, uv.y, uv.x); }
+        case 1u: { return vec3<f32>(uv.x, s, uv.y); }
+        default: { return vec3<f32>(uv.x, uv.y, s); }
+    }
+}
+
+// Atlas coordinates of direction `d` in room `room`; inverse of `cube_dir`.
+fn atlas_uv(d: vec3<f32>, room: u32) -> vec2<f32> {
+    let a = abs(d);
+    var j: u32;
+    var uv: vec2<f32>;
+    if a.x >= a.y && a.x >= a.z {
+        j = select(0u, 1u, d.x > 0.0);
+        uv = d.zy / a.x;
+    } else if a.y >= a.z {
+        j = select(2u, 3u, d.y > 0.0);
+        uv = d.xz / a.y;
+    } else {
+        j = select(4u, 5u, d.z > 0.0);
+        uv = d.xy / a.z;
+    }
+
+    let inset = 0.5 / ATLAS_TILE;
+    let t = clamp(uv * 0.5 + 0.5, vec2<f32>(inset), vec2<f32>(1.0 - inset));
+    return (vec2<f32>(f32(j), f32(room)) + t) / vec2<f32>(6.0, f32(ATLAS_ROOMS));
+}
+
+// The canonical room baked into atlas row `v`: one cell wide and deep, an upper storey high,
+// at the corner of the first building, with its window wall at its low z face.
+fn bake_room(v: u32) -> Room {
+    var r: Room;
+    r.storey = 1;
+    r.mn = vec3<f32>(-half_size().x, storey_base(1), -half_size().y);
+    r.mx = r.mn + vec3<f32>(g.cell.x, g.cell.y, g.cell.x);
+    r.h = hash3(i32(v), 7, seed() + 4242u);
+    r.back = 2u;
+    return r;
+}
+
+// What a window shows in atlas mode: the ray from the glass at `gp` (window space: x along the
+// facade, y up from the storey floor, z into the building) meets the window's box, and the
+// direction from the box centre to that point looks up room `h % ATLAS_ROOMS`.
+fn atlas_room(gp: vec3<f32>, rd: vec3<f32>, storey: i32, h: u32) -> vec3<f32> {
+    let size = vec3<f32>(g.cell.x, storey_height(storey), g.cell.x);
+    let o = vec3<f32>(gp.xy, 0.0);
+    let inv = safe_inv(rd);
+    let tf = max((vec3<f32>(0.0) - o) * inv, (size - o) * inv);
+    let t = min(min(tf.x, tf.y), tf.z);
+    let c = size * 0.5;
+    let baked = vec3<f32>(g.cell.x, g.cell.y, g.cell.x) * 0.5;
+    let d = (o + rd * t - c) / c * baked;
+    let uv = atlas_uv(d, h % ATLAS_ROOMS);
+    return textureSampleLevel(atlas, atlas_sampler, uv, 0.0).rgb * ATLAS_SCALE;
+}
+
+// Bake pass: one texel of the atlas, tracing the canonical room of its row from the centre.
+@fragment
+fn fs_bake(in: SkyOut) -> @location(0) vec4<f32> {
+    B = g.buildings[0];
+    let tile = floor(in.clip.xy / ATLAS_TILE);
+    let uv = fract(in.clip.xy / ATLAS_TILE) * 2.0 - 1.0;
+    let r = bake_room(u32(tile.y));
+    let ro = (r.mn + r.mx) * 0.5;
+    EYE = ro;
+    BAKING = true;
+    let rd = normalize(cube_dir(u32(tile.x), uv));
+
+    let inv = safe_inv(rd);
+    let tf = max((r.mn - ro) * inv, (r.mx - ro) * inv);
+    let t = min(min(tf.x, tf.y), tf.z);
+    let p = ro + rd * t;
+    var col: vec3<f32>;
+    let item = nearest_item(ro, rd, r, t);
+    if g.look.y > 0.5 && item.y < 50.0 {
+        col = shade_item(ro, rd, r, u32(item.y), item.x);
+    } else if t == tf.y {
+        col = shade_slab(p, rd, r);
+    } else {
+        col = shade_wall(p, rd, r, select(1u, 0u, t == tf.x), 1.0, false);
+    }
+
+    return vec4<f32>(col / ATLAS_SCALE, 1.0);
 }

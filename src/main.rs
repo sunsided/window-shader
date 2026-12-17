@@ -23,8 +23,8 @@ use game_toolkit::prelude::*;
 use crate::camera::OrbitCamera;
 use crate::capture::Capture;
 use crate::city::{Building, MAX_BUILDINGS};
-use crate::renderer::{BuildingGpu, Globals, Renderer};
-use crate::settings::{CELL_HEIGHT, CELL_WIDTH, DAY_SECONDS, Settings};
+use crate::renderer::{BuildingGpu, Globals, Renderer, Scene};
+use crate::settings::{CELL_HEIGHT, CELL_WIDTH, DAY_SECONDS, Interior, Settings};
 
 /// The demo's state between frames.
 struct App {
@@ -106,10 +106,13 @@ impl Game for App {
     fn render(&mut self, ctx: &mut Context, frame: &mut Frame) {
         let city = city::layout(&self.settings);
         let globals = self.globals(&ctx.gfx.camera3d, &city);
-        let count = u32::try_from(city.len()).expect("at most MAX_BUILDINGS buildings");
+        let scene = Scene {
+            buildings: u32::try_from(city.len()).expect("at most MAX_BUILDINGS buildings"),
+            balconies: self.settings.balconies > 0.0,
+            bake_atlas: self.settings.interior == Interior::Atlas,
+        };
         frame.custom(&mut ctx.gfx, |pass| {
-            self.renderer
-                .draw(pass, &globals, count, self.settings.balconies > 0.0);
+            self.renderer.draw(pass, &globals, scene);
         });
 
         let (settings, camera, fps) = (&mut self.settings, &mut self.camera, self.fps);

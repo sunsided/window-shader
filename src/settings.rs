@@ -100,6 +100,16 @@ impl Interior {
         }
     }
 
+    /// Parse a mode from `flat`, `traced` or `atlas`, ignoring case.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| {
+            m.label()
+                .split_whitespace()
+                .any(|w| w.eq_ignore_ascii_case(name))
+        })
+    }
+
     /// The mode's index for the shader (`mode.x` in `scene.wgsl`).
     #[must_use]
     pub fn shader_index(self) -> f32 {

@@ -3,7 +3,7 @@
 use game_toolkit::prelude::Context;
 
 use crate::camera::{OrbitCamera, Preset};
-use crate::settings::{Settings, WindowStyle};
+use crate::settings::{Interior, Settings, WindowStyle};
 
 /// Frame on which the screenshot is requested; earlier frames let the pipelines warm up.
 const SHOT_FRAME: u32 = 5;
@@ -24,6 +24,8 @@ pub struct Capture {
     debug: bool,
     /// Window style to shoot, if given.
     style: Option<WindowStyle>,
+    /// Interior mode to shoot, if given.
+    interior: Option<Interior>,
     /// Frames seen so far.
     frame: u32,
 }
@@ -32,7 +34,8 @@ impl Capture {
     /// A capture when `WINDOW_SHADER_SCREENSHOT` is set. `WINDOW_SHADER_PRESET` and
     /// `WINDOW_SHADER_TIME` pick the view and time, and `WINDOW_SHADER_DEBUG` (any value)
     /// turns on the debug view, `WINDOW_SHADER_STYLE` (`modern`, `altbau`, `arched`,
-    /// `gruenderzeit`) the window style; unknown or unparsable values fall back to
+    /// `gruenderzeit`) the window style, `WINDOW_SHADER_INTERIOR` (`flat`, `traced`,
+    /// `atlas`) the interior mode; unknown or unparsable values fall back to
     /// the corner preset and the default time.
     pub fn from_env() -> Option<Self> {
         let path = std::env::var("WINDOW_SHADER_SCREENSHOT").ok()?;
@@ -52,6 +55,9 @@ impl Capture {
             style: std::env::var("WINDOW_SHADER_STYLE")
                 .ok()
                 .and_then(|name| WindowStyle::from_name(&name)),
+            interior: std::env::var("WINDOW_SHADER_INTERIOR")
+                .ok()
+                .and_then(|name| Interior::from_name(&name)),
             frame: 0,
         })
     }
@@ -66,9 +72,13 @@ impl Capture {
             settings.window_style = style;
         }
 
+        if let Some(interior) = self.interior {
+            settings.interior = interior;
+        }
+
         if self.debug {
             settings.wireframe = true;
-            settings.interior = crate::settings::Interior::Flat;
+            settings.interior = Interior::Flat;
         }
 
         camera.apply_preset(self.preset, settings.building_extent());
