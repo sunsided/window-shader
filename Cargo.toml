@@ -1,0 +1,26 @@
+[package]
+name = "window-shader"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Interior mapping demo: flat facades that look like furnished rooms from every angle."
+license = "EUPL-1.2 OR MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+# No audio or gamepad: the demo needs neither, and they pull system libraries on Linux.
+game-toolkit = { version = "0.17", default-features = false, features = ["ui"] }
+bytemuck = { version = "1.25", features = ["derive"] }
+env_logger = "0.11"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+missing_docs_in_private_items = "warn"
+
+# Debug builds stay usable: optimize the dependencies, keep our own code fast to build.
+[profile.dev.package."*"]
+opt-level = 3
