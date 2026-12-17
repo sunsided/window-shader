@@ -186,7 +186,7 @@ impl Default for Settings {
             curtains: true,
             interior: Interior::default(),
             lights_follow_clock: true,
-            people: true,
+            people: false,
             city: true,
             shops: true,
             balconies: 0.25,

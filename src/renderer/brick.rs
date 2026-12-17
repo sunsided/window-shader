@@ -1,7 +1,7 @@
 //! The brick facade texture, generated on the CPU at start-up: running-bond bricks in varied
 //! reds and browns with a few dark clinkers, in light mortar, plus its mip chain.
 //!
-//! One tile covers [`TILE_METRES`] of wall on a side; the building shader repeats it. The
+//! One tile covers 2.43 m of wall on a side; the building shader repeats it. The
 //! window openings are not part of the texture: they still come from the authored window
 //! layout, so the texture is only a material.
 

@@ -1,4 +1,4 @@
-//! Interior mapping demo: a tower whose facades are flat quads, yet every window shows a
+//! Interior mapping demo: a city block whose facades are flat quads, yet every window shows a
 //! furnished room with depth, parallax and its own lamp, from any angle.
 //!
 //! The technique (as in Marvel's Spider-Man and the Matrix Awakens city) traces each view
@@ -6,8 +6,8 @@
 //!
 //! Set `WINDOW_SHADER_SCREENSHOT=out.png` to save one frame and quit, optionally with
 //! `WINDOW_SHADER_PRESET` (`street`, `oblique`, `corner`, `aerial`) and
-//! `WINDOW_SHADER_TIME` (time of day in `[0, 1)`) and `WINDOW_SHADER_DEBUG` (triangles on,
-//! interior mapping off).
+//! `WINDOW_SHADER_TIME` (time of day in `[0, 1)`), `WINDOW_SHADER_STYLE`,
+//! `WINDOW_SHADER_INTERIOR` and `WINDOW_SHADER_DEBUG` (triangles on, interior mapping off).
 
 #![forbid(unsafe_code)]
 
