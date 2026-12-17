@@ -1,5 +1,7 @@
 # window-shader
 
+[![Built with game-toolkit](https://img.shields.io/badge/built%20with-game--toolkit-ffb85c)](https://game-toolkit.dev/)
+
 Interior mapping demo on [game-toolkit](https://game-toolkit.dev/) and wgpu: a city block
 whose facades are flat quads, yet every window shows a furnished room with depth and
 parallax, from any angle. This is the trick behind the city windows of Marvel's Spider-Man and the
